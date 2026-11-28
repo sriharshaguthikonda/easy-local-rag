@@ -46,7 +46,7 @@ def deployment():
 class Session:
     def __init__(self, deployment):
         self.identity = deployment.identity()
-        self.metadata = {**self.identity, "effectiveContext": 64}
+        self.metadata = {**self.identity, "effectiveContext": deployment.context_tokens}
         self.requests = []
         self.used = []
         self.count = 5
@@ -90,7 +90,7 @@ class Session:
             "text": "fixture answer", "stopReason": "eosFound", "truncated": False,
             "promptTokens": self.count + 1, "outputTokens": 2,
             "maxTokens": body["maxTokens"], "overflow": "stopAtLimit",
-            "effectiveContext": 64, "identity": self.identity,
+            "effectiveContext": self.metadata.get("effectiveContext"), "identity": self.identity,
             **self.terminal,
         }
         for key in self.omit_terminal:
@@ -254,6 +254,74 @@ def test_verified_capacity_bound_does_not_override_contradictory_receipt(deploym
 ])
 def test_no_truncation_bound_requires_separate_evidence_and_lower_ceiling(deployment, changes):
     assert not replace(deployment, **changes).valid()
+
+
+@pytest.mark.parametrize(("supported", "ceiling", "expected"), [
+    (55_000, None, 55_000),
+    (120_000, None, 60_000),
+    (120_000, 120_000, 120_000),
+    (240_000, 240_000, 240_000),
+])
+def test_experimental_context_budget_stays_within_local_calibration(deployment, supported, ceiling, expected):
+    from lmstudio_generation import LMStudioRouter
+
+    deployment = replace(
+        deployment, context_tokens=262_144, output_tokens=1024, context_ceiling=ceiling,
+        calibrated_context=supported, no_truncation_evidence_sha256="b" * 64,
+    )
+    assert LMStudioRouter(deployment).catalogue()[0].context_tokens == expected
+    session = Session(deployment)
+    session.count = expected - 1024 - deployment.framing_max
+    session.omit_terminal = ("truncated", "effectiveContext", "maxTokens", "overflow")
+    result = generate(deployment, session, max_output_tokens=1024)
+    assert result.admission.output_tokens == 1024
+    assert result.admission.input_count.tokens + result.admission.output_tokens == expected
+    session.count += 1
+    session.requests.clear()
+    with pytest.raises(GenerationError, match="fit"):
+        generate(deployment, session, max_output_tokens=1024)
+    assert "predict" not in session.requests
+
+
+def test_default_context_is_60k_without_large_operator_selection(deployment):
+    from lmstudio_generation import LMStudioRouter
+
+    deployment = replace(deployment, context_tokens=262_144, output_tokens=1024)
+    assert LMStudioRouter(deployment).catalogue()[0].context_tokens == 60_000
+    assert not replace(deployment, context_ceiling=120_000).valid()
+
+
+@pytest.mark.parametrize("changes", [
+    {"context_ceiling": 120_001},
+    {"calibrated_context": 0},
+    {"calibrated_context": True},
+    {"calibrated_context": 262_144},
+    {"no_truncation_evidence_sha256": None},
+])
+def test_calibrated_context_requires_reviewed_bound_and_rejects_larger_override(deployment, changes):
+    deployment = replace(
+        deployment, context_tokens=262_144, output_tokens=1024,
+        calibrated_context=120_000, no_truncation_evidence_sha256="b" * 64,
+    )
+    assert not replace(deployment, **changes).valid()
+
+
+@pytest.mark.parametrize(("field", "value"), [
+    ("promptTokens", None), ("outputTokens", None), ("identity", {}),
+    ("truncated", True), ("overflow", "rollingWindow"), ("maxTokens", 11),
+    ("effectiveContext", 65536), ("stopReason", "maxPredictedTokensReached"),
+])
+def test_calibrated_runtime_still_rejects_missing_required_or_contradictory_metadata(deployment, field, value):
+    deployment = replace(
+        deployment, context_tokens=262_144, output_tokens=1024,
+        calibrated_context=60_000, no_truncation_evidence_sha256="b" * 64,
+    )
+    session = Session(deployment)
+    session.omit_terminal = tuple(key for key in ("truncated", "maxTokens", "overflow", "effectiveContext") if key != field)
+    session.terminal[field] = value
+    with pytest.raises(GenerationError):
+        generate(deployment, session)
+    assert session.requests[-1] == "predict"
 
 
 @pytest.mark.parametrize("terminal", [

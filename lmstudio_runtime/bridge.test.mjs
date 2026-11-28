@@ -9,7 +9,7 @@ const require = createRequire(import.meta.url);
 const { WebSocketServer } = require(join(dirname(require.resolve("ws/package.json")), "index.js"));
 
 const mode = process.argv[2] ?? "normal";
-const cases = new Set(["normal", "tool", "truncated", "unclosed", "cancel", "ambiguous", "changed"]);
+const cases = new Set(["normal", "tool", "truncated", "unclosed", "cancel", "ambiguous", "changed", "noEcho", "echoMismatch"]);
 assert.ok(cases.has(mode));
 const watchdog = setTimeout(() => process.exit(1), 10000);
 watchdog.unref();
@@ -29,7 +29,7 @@ const rendered = "<s>\nUser: " + messages[0].content + marker;
 const specifier = { type: "instanceReference", instanceReference: info.instanceReference };
 const loadConfig = { fields: [{ key: "llm.load.contextLength", value: 64 }] };
 const predictionConfig = { fields: [
-    { key: "llm.prediction.maxPredictedTokens", value: { checked: true, value: 4 } },
+    { key: "llm.prediction.maxPredictedTokens", value: { checked: true, value: mode === "echoMismatch" ? 5 : 4 } },
     { key: "llm.prediction.contextOverflowPolicy", value: "stopAtLimit" },
     { key: "llm.prediction.stopStrings", value: [] },
 ] };
@@ -93,7 +93,8 @@ wss.on("connection", (ws, request) => {
             stats: { stopReason: "eosFound", promptTokensCount: 4, predictedTokensCount: 4,
                 ...(mode === "truncated" ? { truncated: true } : {}) },
             modelInfo: mode === "changed" ? { ...info, instanceReference: "other" } : info,
-            loadModelConfig: loadConfig, predictionConfig,
+            loadModelConfig: mode === "noEcho" ? { fields: [] } : loadConfig,
+            predictionConfig: mode === "noEcho" ? { fields: [] } : predictionConfig,
         });
         if (mode !== "unclosed") send({ type: "channelClose", channelId: msg.channelId });
     });
@@ -116,14 +117,14 @@ try {
         assert.equal(prepared.rendered, rendered);
         assert.equal(prepared.nativeTokens, 3);
         const prediction = session.predict({ promptSha256: prepared.promptSha256, maxTokens: 4, answerBytes: 128 });
-        if (mode === "normal") {
+        if (mode === "normal" || mode === "noEcho") {
             const result = await prediction;
             assert.equal(result.text, "exact answer");
             assert.equal(result.stopReason, "eosFound");
-            assert.equal(result.effectiveContext, 64);
-            assert.equal(result.overflow, "stopAtLimit");
+            assert.equal(result.effectiveContext, mode === "noEcho" ? undefined : 64);
+            assert.equal(result.overflow, mode === "noEcho" ? undefined : "stopAtLimit");
             assert.equal(result.truncated, null);
-            assert.equal(result.maxTokens, 4);
+            assert.equal(result.maxTokens, mode === "noEcho" ? undefined : 4);
             assert.equal(result.promptTokens, 4);
             assert.ok(disarmed);
         } else {
@@ -132,7 +133,7 @@ try {
                 session.abort();
             }
             const code = ({ tool: "unsupported_tool_output", truncated: "incomplete",
-                unclosed: "incomplete", cancel: "cancelled", changed: "model_unavailable" })[mode];
+                unclosed: "incomplete", cancel: "cancelled", changed: "model_unavailable", echoMismatch: "invalid_response" })[mode];
             await assert.rejects(prediction, { code });
             if (mode === "cancel") await cancelledOnWire;
             assert.equal(disarmed, false);
