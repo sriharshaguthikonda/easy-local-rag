@@ -30,6 +30,8 @@ RENDER_PROBE = [
     {"role": "user", "content": "Last turn."},
 ]
 _MAX_FRAME = 8 * 1024 * 1024
+_DEFAULT_CONTEXT = 60_000
+_PREDICTION_SECONDS_PER_TIER = 300
 _RUNTIME_DIR = Path(__file__).resolve().with_name("lmstudio_runtime")
 
 
@@ -43,7 +45,7 @@ def _sha256(value):
 
 @dataclass(frozen=True, slots=True)
 class Deployment:
-    """A binding derived from an independently verified deployment receipt.
+    """A binding derived from reviewed local runtime evidence.
 
     The normal app factory supplies no deployment. Only the separately
     approved smoke process may inject this type until enrolment is approved.
@@ -63,6 +65,7 @@ class Deployment:
     evidence_sha256: str
     context_ceiling: int | None = None
     no_truncation_evidence_sha256: str | None = None
+    calibrated_context: int | None = None
 
     def valid(self):
         return (
@@ -79,14 +82,22 @@ class Deployment:
             and 0 < self.output_tokens < self.context_tokens
             and (self.context_ceiling is None or (
                 type(self.context_ceiling) is int and self.output_tokens < self.context_ceiling <= self.context_tokens
+                and (self.context_ceiling <= _DEFAULT_CONTEXT or self.calibrated_context is not None)
             ))
+            and (self.calibrated_context is None or (
+                type(self.calibrated_context) is int
+                and self.output_tokens < self.calibrated_context < self.context_tokens
+                and (self.context_ceiling is None or self.context_ceiling <= self.calibrated_context)
+                and self.no_truncation_evidence_sha256 is not None
+            ))
+            and self.output_tokens < self.admitted_context
             and 0 <= self.framing_min <= self.framing_max < self.context_tokens
             and all(isinstance(value, str) and re.fullmatch(r"[a-f0-9]{64}", value) for value in (
                 self.evidence_sha256, self.render_probe_sha256,
             ))
             and (self.no_truncation_evidence_sha256 is None or (
-                self.context_ceiling is not None
-                and self.context_ceiling < self.context_tokens
+                (self.calibrated_context is not None
+                 or (self.context_ceiling is not None and self.context_ceiling < self.context_tokens))
                 and isinstance(self.no_truncation_evidence_sha256, str)
                 and re.fullmatch(r"[a-f0-9]{64}", self.no_truncation_evidence_sha256)
                 and self.no_truncation_evidence_sha256 != self.evidence_sha256
@@ -114,12 +125,21 @@ class Deployment:
 
     @property
     def admitted_context(self):
-        return self.context_ceiling if self.context_ceiling is not None else self.context_tokens
+        return min(
+            self.context_ceiling if self.context_ceiling is not None else _DEFAULT_CONTEXT,
+            self.calibrated_context if self.calibrated_context is not None else self.context_tokens,
+        )
+
+    @property
+    def prediction_timeout_seconds(self):
+        tiers = 1 + (self.admitted_context - 1) // _DEFAULT_CONTEXT
+        return _PREDICTION_SECONDS_PER_TIER * tiers
 
 
 class _Bridge:
-    def __init__(self, process):
+    def __init__(self, process, prediction_timeout_seconds):
         self.process = process
+        self.prediction_timeout_seconds = prediction_timeout_seconds
         self.replies = queue.Queue(maxsize=2)
 
     def start_reader(self):
@@ -149,7 +169,7 @@ class _Bridge:
 
     def request(self, command, body, cancelled):
         _raise_if_cancelled(cancelled)
-        deadline = time.monotonic() + (300 if command == "predict" else 20)
+        deadline = time.monotonic() + (self.prediction_timeout_seconds if command == "predict" else 20)
         try:
             self._write({"command": command, **body})
         except OSError:
@@ -207,7 +227,7 @@ def _native_session(deployment, cancelled):
         stderr=subprocess.DEVNULL, creationflags=subprocess.CREATE_NO_WINDOW,
     )
     # The lease shell can outlive this caller while cancellation resolves.
-    session = _Bridge(process)
+    session = _Bridge(process, deployment.prediction_timeout_seconds)
     session.start_reader()
     try:
         yield session
@@ -269,6 +289,7 @@ class LMStudioRouter(_GenerationRouter):
                     "generationMarker": deployment.generation_marker,
                     "context": deployment.context_tokens, "framingMax": deployment.framing_max,
                     "outputLimit": deployment.output_tokens, "admitContext": deployment.admitted_context,
+                    "predictionTimeoutSeconds": deployment.prediction_timeout_seconds,
                 }, cancelled)
                 if not deployment.matches(metadata):
                     raise _fail("model_unavailable", "LM Studio loaded-model identity changed.")
@@ -339,13 +360,21 @@ class LMStudioRouter(_GenerationRouter):
             raise _fail("incomplete", "LM Studio completion without truncation could not be established.")
         prompt_tokens, output_tokens = terminal.get("promptTokens"), terminal.get("outputTokens")
         answer = terminal.get("text")
-        # Check the SDK's echoed settings for consistency. Truncation needs
-        # engine evidence or the separate deployment capacity proof above.
+        # The bridge verifies the live handle separately. Echoes can be absent
+        # for a calibrated deployment, but any supplied values must agree.
+        expected_echo = {
+            "effectiveContext": deployment.context_tokens,
+            "maxTokens": max_output_tokens,
+            "overflow": "stopAtLimit",
+        }
+        conflicting_echo = any(
+            type(terminal[key]) is not type(expected) or terminal[key] != expected
+            for key, expected in expected_echo.items()
+            if key in terminal
+        )
+        missing_echo = expected_echo.keys() - terminal.keys()
         if (
-            not deployment.capacity_matches(terminal.get("effectiveContext"))
-            or type(terminal.get("maxTokens")) is not int
-            or terminal["maxTokens"] != max_output_tokens
-            or terminal.get("overflow") != "stopAtLimit"
+            conflicting_echo or (missing_echo and deployment.calibrated_context is None)
             or type(prompt_tokens) is not int
             or not native_count + deployment.framing_min <= prompt_tokens <= native_count + deployment.framing_max
             or type(output_tokens) is not int or not 0 < output_tokens <= max_output_tokens

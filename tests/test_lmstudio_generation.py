@@ -291,6 +291,15 @@ def test_default_context_is_60k_without_large_operator_selection(deployment):
     assert not replace(deployment, context_ceiling=120_000).valid()
 
 
+@pytest.mark.parametrize(("ceiling", "seconds"), [(None, 300), (120_000, 600), (240_000, 1200)])
+def test_prediction_deadline_scales_with_calibrated_budget(deployment, ceiling, seconds):
+    deployment = replace(
+        deployment, context_tokens=262_144, output_tokens=1024, context_ceiling=ceiling,
+        calibrated_context=240_000, no_truncation_evidence_sha256="b" * 64,
+    )
+    assert deployment.prediction_timeout_seconds == seconds
+
+
 @pytest.mark.parametrize("changes", [
     {"context_ceiling": 120_001},
     {"calibrated_context": 0},

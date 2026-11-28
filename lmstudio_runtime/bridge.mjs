@@ -35,7 +35,8 @@ function sameIdentity(info, identity) {
 
 function configValue(config, key) {
     const matches = config?.fields?.filter(field => field.key === key);
-    return matches?.length === 1 ? matches[0].value : undefined;
+    check(matches === undefined || matches.length <= 1);
+    return matches?.[0]?.value;
 }
 
 async function isIdle(lms, identity) {
@@ -280,17 +281,20 @@ export async function nativeSession({ baseUrl = LOOPBACK, idle, arm, disarm }) {
             check(sameIdentity(receipt.modelInfo, deployment.identity)
                 && receipt.modelInfo.contextLength === info.contextLength, "model_unavailable");
             const outputLimit = configValue(receipt.predictionConfig, OUTPUT);
+            const overflow = configValue(receipt.predictionConfig, OVERFLOW);
+            const echoedContext = configValue(receipt.loadConfig, CONTEXT);
             const stopStrings = configValue(receipt.predictionConfig, "llm.prediction.stopStrings");
-            check(Array.isArray(stopStrings) && stopStrings.length === 0);
-            check(outputLimit?.checked === true);
+            check(stopStrings === undefined || (Array.isArray(stopStrings) && stopStrings.length === 0));
+            check(outputLimit === undefined || (outputLimit?.checked === true && outputLimit.value === body.maxTokens));
+            check(overflow === undefined || overflow === "stopAtLimit");
+            check(echoedContext === undefined || echoedContext === info.contextLength);
             await disarm();
             healthy();
             return {
                 text, identity: receipt.modelInfo, stopReason: receipt.stats.stopReason,
                 promptTokens: receipt.stats.promptTokensCount, outputTokens: receipt.stats.predictedTokensCount,
                 // These settings are echoed by the server's SDK mapper.
-                maxTokens: outputLimit.value, overflow: configValue(receipt.predictionConfig, OVERFLOW),
-                effectiveContext: configValue(receipt.loadConfig, CONTEXT),
+                maxTokens: outputLimit?.value, overflow, effectiveContext: echoedContext,
                 // The raw SDK terminal has no independent no-truncation field.
                 truncated: null,
             };
@@ -341,6 +345,7 @@ async function run(marker, lms) {
     const input = createInterface({ input: process.stdin, crlfDelay: Infinity });
     let pending = false;
     let closed = false;
+    let predictionTimeoutSeconds;
     const close = async () => {
         if (closed) return;
         closed = true;
@@ -362,10 +367,16 @@ async function run(marker, lms) {
             const { command: name, ...body } = JSON.parse(line);
             check(["inspect", "prepare", "predict"].includes(name));
             command = name;
+            if (name === "inspect") {
+                predictionTimeoutSeconds = body.predictionTimeoutSeconds;
+                check(Number.isSafeInteger(predictionTimeoutSeconds) && predictionTimeoutSeconds > 0
+                    && predictionTimeoutSeconds <= 2_147_483);
+            }
             // Client deadlines close stdin. This timeout also covers a
             // cancelled or unresponsive RPC without holding up lease recovery.
             const timeout = new Promise((_, reject) => {
-                timer = setTimeout(() => reject(new Failure("timeout")), name === "predict" ? 300000 : 20000);
+                timer = setTimeout(() => reject(new Failure("timeout")),
+                    name === "predict" ? (predictionTimeoutSeconds ?? 20) * 1000 : 20000);
             });
             const value = await Promise.race([session[name](body), timeout]);
             if (!closed) {
