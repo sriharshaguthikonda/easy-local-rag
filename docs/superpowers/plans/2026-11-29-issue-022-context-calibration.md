@@ -1,0 +1,15 @@
+# Experimental LM Studio context calibration
+
+## Owner decision and active scope
+
+On 29 November 2026 the owner authorized empirical installed-runtime verification for the narrow #22 native LM Studio candidate. The existing [locked packet](https://github.com/sriharshaguthikonda/easy-local-rag/pull/78) and [separate activation](https://github.com/sriharshaguthikonda/easy-local-rag/pull/79) still govern the work. This amendment changes the evidence required for experimental runtime binding at candidate base `7a15ffd8ddb1277301c995027f54db29a5e303ea`. Q-20261128-001 execution, production enrollment, and the full #22, full #27, #2, and migration gates keep their separate status.
+
+## Evidence and acceptance
+
+- Use installed SDK 2.1.0, the same resident Ornith through its exact loaded handle, the candidate's native render/tokenize/raw-complete path, and Foreman's existing lease. Each fixture contains generated synthetic text. Never open a Chroma store or change model configuration.
+- Use a short output-cap check and tiered synthetic prompts with unique values near the start, middle and end. Test the 60,000 target first and advance to 120,000 and 240,000 only as the prior result, capacity, resource use and runtime allow. Use exact native token counts, positive terminal usage, correct ordered values, normal completion, unchanged identity and no contradictory metadata for every supported tier. Test a held-out or repeated fixture where practical and retain raw counts, stop reasons, and elapsed time. State limits for any tier without a passing result.
+- Compare official SDK docs and pinned SDK/upstream code with local observations. Bind the observed framing range and supported budget to the runtime/model receipt. Use 60,000 total tokens as the candidate default where calibrated. Allow an explicit setting only within the locally supported bound. Reserve the existing 1,024 output tokens in full and document the margin relative to achieved prompt lengths and observed load capacity.
+- Missing undocumented truncation or redundant configuration metadata may be accepted with a reviewed empirical binding and coherent actual usage. Identity, measured prompt and output usage, the output reserve, terminal completion, cancellation and rejection of reported truncation or contradictory fields stay mandatory.
+- Capture RED before product edits. Run the existing Python and synthetic native Chroma regressions and the pinned SDK wire cases. Review the exact candidate head separately before requesting the separately gated PyQt smoke. Leave production disabled until its approved gates pass.
+
+Official references for review. [LM Studio native tokenization](https://lmstudio.ai/docs/typescript/tokenization) · [LM Studio prediction settings](https://lmstudio.ai/docs/typescript/api-reference/llm-prediction-config-input) · [Pinned SDK](https://github.com/lmstudio-ai/lmstudio-js/blob/0eca19214f508db23c0807598fcba63cb8ba7557/packages/lms-client/src/llm/LLMDynamicHandle.ts) · [Pinned llama.cpp raw completion](https://github.com/ggml-org/llama.cpp/blob/494d0f47bde61fd45018acab8334cdfd0d8b3ca0/tools/server/server-context.cpp#L4888-L4896)
