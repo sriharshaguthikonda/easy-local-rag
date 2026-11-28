@@ -122,6 +122,7 @@ try {
             assert.equal(result.stopReason, "eosFound");
             assert.equal(result.effectiveContext, 64);
             assert.equal(result.overflow, "stopAtLimit");
+            assert.equal(result.truncated, null);
             assert.equal(result.maxTokens, 4);
             assert.equal(result.promptTokens, 4);
             assert.ok(disarmed);

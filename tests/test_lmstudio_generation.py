@@ -53,6 +53,7 @@ class Session:
         self.render_override = None
         self.render_digest_override = None
         self.terminal = {}
+        self.omit_terminal = ()
         self.failure = None
         self.during = None
         self.released = False
@@ -85,13 +86,16 @@ class Session:
         if self.failure:
             raise self.failure
         assert body["promptSha256"] == digest(self.used[-1])
-        return {
-            "text": "fixture answer", "stopReason": "eosFound",
+        receipt = {
+            "text": "fixture answer", "stopReason": "eosFound", "truncated": False,
             "promptTokens": self.count + 1, "outputTokens": 2,
             "maxTokens": body["maxTokens"], "overflow": "stopAtLimit",
             "effectiveContext": 64, "identity": self.identity,
             **self.terminal,
         }
+        for key in self.omit_terminal:
+            receipt.pop(key)
+        return receipt
 
 
 def generate(deployment, session, **options):
@@ -190,6 +194,66 @@ def test_missing_framing_evidence_refuses_before_open(deployment):
     with pytest.raises(GenerationError):
         generate(replace(deployment, evidence_sha256=""), session)
     assert not session.used
+
+
+@pytest.mark.parametrize("omit", [
+    ("truncated",),
+    ("truncated", "stopReason"),
+    ("truncated", "promptTokens", "outputTokens"),
+])
+def test_echoed_request_settings_cannot_attest_no_truncation(deployment, omit):
+    session = Session(deployment)
+    session.omit_terminal = omit
+    with pytest.raises(GenerationError):
+        generate(deployment, session)
+
+
+@pytest.mark.parametrize("state", [None, 0, "false"])
+def test_unknown_or_malformed_truncation_requires_evidence(deployment, state):
+    session = Session(deployment)
+    session.terminal["truncated"] = state
+    with pytest.raises(GenerationError):
+        generate(deployment, session)
+
+
+def test_lower_context_ceiling_alone_cannot_attest_no_truncation(deployment):
+    deployment = replace(deployment, context_ceiling=32)
+    session = Session(deployment)
+    session.terminal["truncated"] = None
+    with pytest.raises(GenerationError, match="without truncation"):
+        generate(deployment, session)
+
+
+@pytest.mark.parametrize("omit", [False, True])
+def test_verified_lower_capacity_bound_can_cover_unknown_truncation(deployment, omit):
+    deployment = replace(deployment, context_ceiling=32, no_truncation_evidence_sha256="b" * 64)
+    session = Session(deployment)
+    session.terminal["truncated"] = None
+    if omit:
+        session.omit_terminal = ("truncated",)
+    assert generate(deployment, session).finish_reason == "stop"
+
+
+@pytest.mark.parametrize("contradiction", [
+    {"truncated": True}, {"truncated": 0}, {"overflow": "truncateMiddle"},
+    {"maxTokens": 11}, {"promptTokens": 0}, {"stopReason": "contextLengthReached"},
+])
+def test_verified_capacity_bound_does_not_override_contradictory_receipt(deployment, contradiction):
+    deployment = replace(deployment, context_ceiling=32, no_truncation_evidence_sha256="b" * 64)
+    session = Session(deployment)
+    session.terminal = {"truncated": None, **contradiction}
+    with pytest.raises(GenerationError):
+        generate(deployment, session)
+
+
+@pytest.mark.parametrize("changes", [
+    {"no_truncation_evidence_sha256": "b" * 64},
+    {"context_ceiling": 32, "no_truncation_evidence_sha256": "e" * 64},
+    {"context_ceiling": 32, "no_truncation_evidence_sha256": "bad"},
+    {"context_ceiling": 64, "no_truncation_evidence_sha256": "b" * 64},
+])
+def test_no_truncation_bound_requires_separate_evidence_and_lower_ceiling(deployment, changes):
+    assert not replace(deployment, **changes).valid()
 
 
 @pytest.mark.parametrize("terminal", [

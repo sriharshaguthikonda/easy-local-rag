@@ -8,6 +8,8 @@ The maintained PyQt worker uses the shared admission and structural publication 
 
 The pinned SDK and a fake loopback peer can verify the exact render, tokenize and raw dispatch sequence. That test cannot establish the installed engine's special-token handling. A real deployment needs separate evidence tying the exact app build, inference engine, resident model and active template to a reproducible raw framing rule. The deployment's render-probe digest, instance reference, effective context and output ceiling must agree at runtime. Verify framing before requesting permission to execute Q-20261128-001. Keep this provider unenrolled while that proof or any required smoke result is missing.
 
+The [installed-runtime verification receipt](installed-runtime-verification.md) records the leased render probe, the conditional framing bound and the remaining engine guarantee. Missing truncation metadata requires separately reviewed evidence tied to an explicit lower deployment ceiling. The SDK's echoed overflow setting serves as a consistency check.
+
 ## Synthetic verification
 
 With the optional libraries installed, run each case in a fresh process.

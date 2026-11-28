@@ -62,6 +62,7 @@ class Deployment:
     framing_max: int
     evidence_sha256: str
     context_ceiling: int | None = None
+    no_truncation_evidence_sha256: str | None = None
 
     def valid(self):
         return (
@@ -82,6 +83,14 @@ class Deployment:
             and 0 <= self.framing_min <= self.framing_max < self.context_tokens
             and all(isinstance(value, str) and re.fullmatch(r"[a-f0-9]{64}", value) for value in (
                 self.evidence_sha256, self.render_probe_sha256,
+            ))
+            and (self.no_truncation_evidence_sha256 is None or (
+                self.context_ceiling is not None
+                and self.context_ceiling < self.context_tokens
+                and isinstance(self.no_truncation_evidence_sha256, str)
+                and re.fullmatch(r"[a-f0-9]{64}", self.no_truncation_evidence_sha256)
+                and self.no_truncation_evidence_sha256 != self.evidence_sha256
+                and self.no_truncation_evidence_sha256 != self.render_probe_sha256
             ))
         )
 
@@ -322,10 +331,16 @@ class LMStudioRouter(_GenerationRouter):
         stop = terminal.get("stopReason")
         if stop == "toolCalls":
             raise _fail("unsupported_tool_output", "LM Studio emitted an unexpected tool event.")
-        if stop != "eosFound" or terminal.get("truncated", False) is not False:
-            raise _fail("incomplete", "LM Studio did not complete without truncation.")
+        truncation = terminal.get("truncated")
+        if stop != "eosFound" or (
+            truncation is not False
+            and (truncation is not None or deployment.no_truncation_evidence_sha256 is None)
+        ):
+            raise _fail("incomplete", "LM Studio completion without truncation could not be established.")
         prompt_tokens, output_tokens = terminal.get("promptTokens"), terminal.get("outputTokens")
         answer = terminal.get("text")
+        # Check the SDK's echoed settings for consistency. Truncation needs
+        # engine evidence or the separate deployment capacity proof above.
         if (
             not deployment.capacity_matches(terminal.get("effectiveContext"))
             or type(terminal.get("maxTokens")) is not int

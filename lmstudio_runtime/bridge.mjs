@@ -288,8 +288,11 @@ export async function nativeSession({ baseUrl = LOOPBACK, idle, arm, disarm }) {
             return {
                 text, identity: receipt.modelInfo, stopReason: receipt.stats.stopReason,
                 promptTokens: receipt.stats.promptTokensCount, outputTokens: receipt.stats.predictedTokensCount,
+                // These settings are echoed by the server's SDK mapper.
                 maxTokens: outputLimit.value, overflow: configValue(receipt.predictionConfig, OVERFLOW),
                 effectiveContext: configValue(receipt.loadConfig, CONTEXT),
+                // The raw SDK terminal has no independent no-truncation field.
+                truncated: null,
             };
         },
     };
