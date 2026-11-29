@@ -2,9 +2,12 @@ import re
 from html import escape
 
 from PyQt5.QtWidgets import QApplication, QMessageBox
+from PyQt5.QtCore import QThread
 from PyQt5.QtGui import QTextCursor
 
 from GUI_workers import ChatWorker, TTSWorker
+from chroma_hybrid_retrieval import ChromaAccessError, ChromaSelection
+from embedding_contract import EmbeddingContractError
 
 
 class ChatFunctionalityMixin:
@@ -31,10 +34,13 @@ class ChatFunctionalityMixin:
 
         if not self.collection:
             print("[_do_send] No collection connected")
-            QMessageBox.warning(self, "Error", "Please connect to ChromaDB first!")
+            QMessageBox.warning(self, "Chroma connection", "Choose a store and collection, then connect.")
             return
 
         self.update_settings_from_ui()
+        selection_epoch = getattr(self, "_chroma_selection_epoch", 0)
+        self._last_offline_search_sources = []
+        self.on_context_ready([])
 
         # Display user message
         print("[_do_send] Appending user message to chat display")
@@ -52,6 +58,9 @@ class ChatFunctionalityMixin:
         print("[_do_send] Retrieving context in main thread...")
         self.statusBar.showMessage("Retrieving context...")
         QApplication.processEvents()  # Update UI
+        if selection_epoch != getattr(self, "_chroma_selection_epoch", 0):
+            self.on_error("The Chroma selection changed. Reconnect and retry.")
+            return
 
         # Search Only is deliberately lexical and provider-free.  It must not
         # invoke the rewrite/embedding path, create a router, or leave a
@@ -92,8 +101,11 @@ class ChatFunctionalityMixin:
                 self.on_response_complete("")
                 if hasattr(self, "set_progress_stage"):
                     self.set_progress_stage("done")
-            except Exception as error:
-                self.on_error(f"Offline search failed: {error}")
+            except ChromaAccessError as error:
+                self._clear_chroma_selection()
+                self.on_error(str(error))
+            except Exception:
+                self.on_error("Offline search failed. Retry with the selected collection.")
             return
 
         try:
@@ -101,9 +113,13 @@ class ChatFunctionalityMixin:
             print(f"[_do_send] Retrieved {len(context_results)} context results")
             self.on_context_ready(context_results)
             self.set_progress_stage("llm")
-        except Exception as e:
-            print(f"[_do_send] Context retrieval failed: {e}")
-            self.on_error(f"Context retrieval failed: {e}")
+        except ChromaAccessError as error:
+            if error.code != "empty_collection":
+                self._clear_chroma_selection()
+            self.on_error(str(error))
+            return
+        except (EmbeddingContractError, RuntimeError) as error:
+            self.on_error(f"Context retrieval failed: {error}")
             return
 
         # Start worker for LLM calls only
@@ -117,9 +133,11 @@ class ChatFunctionalityMixin:
             user_input,
             self.settings.copy(),
             context_results,
-            self.conversation_history,
+            list(self.conversation_history),
             router=router,
         )
+        self._chat_request_worker = self.chat_worker
+        self._chat_request_epoch = selection_epoch
         print("[_do_send] Connecting ChatWorker signals")
         self.chat_worker.response_chunk.connect(self.on_response_chunk)
         self.chat_worker.response_complete.connect(self.on_response_complete)
@@ -134,8 +152,38 @@ class ChatFunctionalityMixin:
         # Add assistant placeholder
         self.append_message("Assistant", "", "#2ECC71", start_only=True)
 
+    def _chat_signal_sender(self):
+        sender = getattr(self, "sender", lambda: None)()
+        if isinstance(sender, QThread) or sender is getattr(self, "_chat_request_worker", None):
+            return sender
+        return None
+
+    def _chat_request_is_current(self):
+        sender = self._chat_signal_sender()
+        if sender is None:
+            return True
+        return (
+            sender is getattr(self, "_chat_request_worker", None)
+            and self._chat_request_epoch == getattr(self, "_chroma_selection_epoch", 0)
+        )
+
+    def _validate_chat_selection(self):
+        if isinstance(self.collection, ChromaSelection):
+            try:
+                self.collection.validate()
+            except ChromaAccessError as error:
+                self.on_error(str(error))
+                self._clear_chroma_selection()
+                self.statusBar.showMessage(str(error), 8000)
+                return False
+        return True
+
     def on_response_chunk(self, chunk):
+        if not self._chat_request_is_current():
+            return
         if not getattr(self, "_streaming_started", False):
+            if not self._validate_chat_selection():
+                return
             self._streaming_started = True
             self.set_progress_stage("streaming")
         cursor = self.chat_display.textCursor()
@@ -148,12 +196,17 @@ class ChatFunctionalityMixin:
         print(
             f"[on_response_complete] Called, response length={len(response) if response else 0}"
         )
+        current = self._chat_request_is_current()
+        sender = self._chat_signal_sender()
+        if sender is not None and sender is not self.chat_worker:
+            return
         self.send_btn.setEnabled(True)
         self.search_only_btn.setEnabled(True)
         self.stop_btn.setEnabled(False)
         if hasattr(self, "set_progress_stage"):
             self.set_progress_stage("done")
-        self.statusBar.showMessage("Ready", 3000)
+        if current:
+            self.statusBar.showMessage("Ready", 3000)
 
         # Clean up worker thread (it has already finished when signal is emitted)
         if self.chat_worker:
@@ -163,6 +216,8 @@ class ChatFunctionalityMixin:
             self.chat_worker.deleteLater()
             self.chat_worker = None
 
+        if not current:
+            return
         if response and self.tts_enabled:
             sentences = re.split(r"[.!?]+", response)
             self._tts_sentences = [s.strip() for s in sentences[:3] if s.strip()]
@@ -210,6 +265,8 @@ class ChatFunctionalityMixin:
         self.context_display.setHtml(context_html)
 
     def on_error(self, error):
+        if not self._chat_request_is_current():
+            return
         print(f"[GUI_chat.on_error] received error: {error}", flush=True)
         self.send_btn.setEnabled(True)
         self.search_only_btn.setEnabled(True)
@@ -221,13 +278,25 @@ class ChatFunctionalityMixin:
         self.statusBar.showMessage(f"Error: {error}", 5000)
 
     def on_status_update(self, status):
-        self.statusBar.showMessage(status)
+        if self._chat_request_is_current():
+            self.statusBar.showMessage(status)
 
     def on_generation_result(self, result):
         """Display the safe selected/actual model status from the router."""
+        if not self._chat_request_is_current():
+            return
+        if self._chat_signal_sender() is not None and not getattr(self, "_streaming_started", False):
+            if not self._validate_chat_selection():
+                return
         self._last_answer_result = result
         if result is None or not result.accepted:
             return
+        sender = self._chat_signal_sender()
+        if sender is not None:
+            self.conversation_history.extend([
+                {"role": "user", "content": sender.user_input},
+                result.assistant_turn(),
+            ])
         actual = result.actual_model
         reason = getattr(result, "reason", None)
         if actual:

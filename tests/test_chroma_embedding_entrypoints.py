@@ -16,6 +16,7 @@ from chromadb.config import Settings
 from chromadb.errors import NotFoundError
 
 from embedding_contract import DEFAULT_EMBEDDING_MODEL as MODEL
+from embedding_contract import open_collection_for_embedding_write
 from offline_search import search_documents
 
 
@@ -27,6 +28,7 @@ def synthetic_collection(metadata=None, count=1):
     target = Mock(metadata=metadata)
     target.name = "synthetic_test"
     target.id = "synthetic-collection-id"
+    target.file_identity = None
     target.count.return_value = count
     target.query.side_effect = VectorQueryReached
     return target
@@ -132,11 +134,13 @@ def test_reader_does_not_create_missing_collection(tmp_path):
 
 def check_missing_reader_collection(monkeypatch, temp_chroma):
     import context_retrieval as backend
+    from chroma_hybrid_retrieval import ChromaAccessError
 
     monkeypatch.setattr(backend, "collection", None)
-    monkeypatch.setattr(chromadb, "PersistentClient", lambda **_: temp_chroma)
-    with pytest.raises(NotFoundError):
+    monkeypatch.chdir(Path(temp_chroma.get_settings().persist_directory).parent)
+    with pytest.raises(ChromaAccessError) as failure:
         backend._ensure_collection()
+    assert failure.value.code == "missing_collection"
     assert temp_chroma.list_collections() == []
 
 
@@ -165,6 +169,7 @@ def qt_selected_model(label):
 @pytest.mark.parametrize("state", ["match", "unreadable", "unlabelled", "same-dimension", "different-dimension", "empty"])
 def test_direct_gui_checks_selected_model(monkeypatch, capsys, tmp_path, mode, state):
     import GUI_direct_search as direct
+    import chroma_hybrid_retrieval as hybrid
 
     settings = qt_selected_model("other-model" if "dimension" in state else MODEL)
     (tmp_path / "chroma.sqlite3").touch()
@@ -174,9 +179,7 @@ def test_direct_gui_checks_selected_model(monkeypatch, capsys, tmp_path, mode, s
     if state == "unreadable":
         target.count.side_effect = RuntimeError("count unavailable")
     embed = stub_embeddings(monkeypatch, dimensions=3 if state == "different-dimension" else 2)
-    client = Mock()
-    client.get_collection.return_value = target
-    monkeypatch.setattr(chromadb, "PersistentClient", lambda **_: client)
+    monkeypatch.setattr(hybrid, "_open_selection", lambda _selection: target)
     args = dict(
         path=str(tmp_path), col_name=target.name, query="needle", rewritten_input="needle",
         synonym_dict={}, embedding_model=settings["embedding_model"], top_k=5, alpha=.5,
@@ -199,8 +202,9 @@ def test_direct_gui_checks_selected_model(monkeypatch, capsys, tmp_path, mode, s
             monkeypatch.setattr(subprocess, "run", in_process)
             window = SimpleNamespace(settings=settings, collection=target)
             return direct.DirectSearchMixin._query_via_subprocess(window, "needle")
-        return in_process([sys.executable, "-c", direct._SEARCH_SCRIPT],
-                          env={"_DS_ARGS": json.dumps(args)})
+        result = in_process([sys.executable, "-c", direct._SEARCH_SCRIPT],
+                            env={"_DS_ARGS": json.dumps(args)})
+        return direct._read_search_response(result)
 
     if state == "match":
         with pytest.raises(VectorQueryReached):
@@ -212,7 +216,7 @@ def test_direct_gui_checks_selected_model(monkeypatch, capsys, tmp_path, mode, s
         if mode == "self_test":
             assert output["documents"] == [[]]
         else:
-            assert json.loads(output.stdout) == {"results": []}
+            assert output == {"results": []}
         embed.assert_not_called()
         target.query.assert_not_called()
     else:
@@ -226,6 +230,7 @@ def test_direct_gui_checks_selected_model(monkeypatch, capsys, tmp_path, mode, s
 def test_gui_chat_and_helper_reject_incompatible_model(monkeypatch, capsys, tmp_path, state):
     import GUI_chromadb_helper as helper
     import GUI_context as gui
+    import chroma_hybrid_retrieval as hybrid
 
     settings = qt_selected_model(MODEL if state in {"match", "empty"} else "other-model")
     (tmp_path / "chroma.sqlite3").touch()
@@ -241,9 +246,8 @@ def test_gui_chat_and_helper_reject_incompatible_model(monkeypatch, capsys, tmp_
             "ids": ["chunk-id"], "documents": ["needle"], "metadatas": [{"file_name": "a"}],
         }
     embed = stub_embeddings(monkeypatch, dimensions=3 if state == "different-dimension" else 2)
-    client = Mock()
-    client.get_collection.return_value = target
-    monkeypatch.setattr(chromadb, "PersistentClient", lambda **_: client)
+    monkeypatch.setattr(hybrid, "_open_selection", lambda _selection: target)
+    monkeypatch.setattr(gui, "validate_existing_collection", lambda *_args, **_kwargs: None)
 
     def run(args, **kwargs):
         import io
@@ -320,10 +324,14 @@ def test_watcher_leaves_unlabelled_collection_intact(monkeypatch, tmp_path, watc
     embed = stub_embeddings(monkeypatch)
     file = tmp_path / "fixture.html"
     file.write_text("synthetic", encoding="utf-8")
-    with pytest.raises(ValueError, match="embedding_model"):
-        watcher = watcher_import()
-        monkeypatch.setattr(watcher, "check_existing_chunks", lambda _, ids: ids)
-        watcher.FileChangeHandler.process_file(SimpleNamespace(_update_vault_json=Mock()), str(file))
+    watcher = watcher_import()
+    monkeypatch.setattr(
+        watcher, "open_writer_collection",
+        lambda *args: open_collection_for_embedding_write(client, args[1], args[2]),
+    )
+    monkeypatch.setattr(watcher, "STORE_PATH", str(tmp_path / "chroma"))
+    handler = watcher.FileChangeHandler(str(tmp_path), str(tmp_path / "vault.json"))
+    handler.process_file(str(file))
     assert target.metadata == {"kept": "value"}
     target.modify.assert_not_called()
     target.add.assert_not_called()
@@ -342,6 +350,61 @@ def csv_fixture(path, rows, *, model=MODEL, dimensions=2):
         "csv_sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
     }), encoding="utf-8")
     return manifest
+
+
+def test_watcher_keeps_original_destination_through_replacement(monkeypatch, tmp_path, watcher_import, caplog):
+    from chroma_hybrid_retrieval import ChromaAccessError, ChromaSelection
+
+    watcher = watcher_import()
+    path = tmp_path / "fixture.html"
+    path.write_text("synthetic", encoding="utf-8")
+    original = ChromaSelection(str(tmp_path), "synthetic_fixture", "original", "tenant", "db", (1, 2))
+    initialize = Mock(return_value=original)
+    current = Mock(side_effect=[ChromaAccessError("changed"), []])
+    monkeypatch.setattr(watcher, "open_writer_collection", initialize)
+    monkeypatch.setattr(watcher, "watcher_chunks", current)
+    embed = stub_embeddings(monkeypatch)
+    handler = watcher.FileChangeHandler(str(tmp_path), str(tmp_path / "vault.json"))
+    handler.process_file(str(path))
+    assert "restart the watcher" in caplog.text.lower()
+    handler.process_file(str(path))
+    initialize.assert_called_once()
+    assert [call.args[0]["expected_id"] for call in current.call_args_list] == ["original", "original"]
+    embed.assert_not_called()
+
+
+@pytest.mark.parametrize("problem", ["changed", "unlabelled", "native_error"])
+def test_csv_worker_revalidates_each_batch_and_sanitizes_native_errors(monkeypatch, tmp_path, capsys, problem):
+    from contextlib import nullcontext
+    from io import StringIO
+
+    import Text_embeddings_to_chromadb_python as importer
+    from chroma_hybrid_retrieval import ChromaAccessError
+
+    path = tmp_path / "fixture.csv"
+    csv_fixture(path, [("first", "one", "a.txt", 1, "[1, 0]"), ("second", "two", "b.txt", 2, "[0, 1]")])
+    original = synthetic_collection({"embedding_model": MODEL})
+    unlabelled = synthetic_collection({})
+    second = {
+        "changed": ChromaAccessError("changed"),
+        "unlabelled": unlabelled,
+        "native_error": RuntimeError("fixture internal diagnostic"),
+    }[problem]
+    monkeypatch.setattr(importer, "open_selected_writer", Mock(side_effect=[original, second]))
+    monkeypatch.setattr(importer, "store_lock", lambda _: nullcontext())
+    monkeypatch.setattr(sys, "stdin", StringIO(json.dumps([{"path": str(tmp_path)}, str(path), MODEL, 1])))
+
+    with pytest.raises(SystemExit):
+        importer._write_selected_csv()
+    original.add.assert_called_once()
+    assert original.add.call_args.kwargs["ids"] == ["first"]
+    unlabelled.add.assert_not_called()
+    kind, detail = json.loads(capsys.readouterr().out)
+    assert (kind, detail) == {
+        "changed": ("ChromaAccessError", "changed"),
+        "unlabelled": ("EmbeddingContractError", "Collection is missing embedding_model metadata. Select a labelled collection or use a new collection name."),
+        "native_error": ("ChromaAccessError", "unavailable_store"),
+    }[problem]
 
 
 @pytest.mark.parametrize("defect", ["missing", "model", "digest", "shape", "nonfinite", "malformed"])
@@ -392,6 +455,10 @@ def test_csv_cannot_relabel_existing_destination(monkeypatch, tmp_path, count_fa
     monkeypatch.setattr(importer, "csv_path", str(path))
     monkeypatch.setattr(importer, "STORE_PATH", str(tmp_path / "chroma"))
     monkeypatch.setattr(importer.winsound, "Beep", Mock())
+    monkeypatch.setattr(
+        importer, "open_writer_collection",
+        lambda *args: open_collection_for_embedding_write(client, args[1], args[2]),
+    )
     with pytest.raises(ValueError, match="embedding_model"):
         importer.main()
     target.modify.assert_not_called()
@@ -413,14 +480,20 @@ def check_valid_csv(monkeypatch, tmp_path, temp_chroma, existing):
             importer.collection_name, embedding_function=None,
             metadata={"embedding_model": MODEL, "keep": "existing"},
         )
-    monkeypatch.setattr(chromadb, "PersistentClient", lambda **_: temp_chroma)
     monkeypatch.setattr(importer, "csv_path", str(path))
     monkeypatch.setattr(importer, "STORE_PATH", str(tmp_path / "chroma"))
     monkeypatch.setattr(importer.winsound, "Beep", Mock())
     importer.main()
-    collection = temp_chroma.get_collection(importer.collection_name, embedding_function=None)
-    assert collection.get()["ids"] == ["stable-id"]
-    assert collection.metadata == (
+    importer.main()
+    from chroma_hybrid_retrieval import open_existing_collection
+
+    collection = open_existing_collection(tmp_path / "chroma", importer.collection_name)
+    assert collection.get(limit=10, include=["documents"])["ids"] == ["stable-id"]
+    client = temp_chroma or chromadb.PersistentClient(
+        path=str(tmp_path / "chroma"), settings=Settings(anonymized_telemetry=False),
+    )
+    refreshed = client.get_collection(importer.collection_name, embedding_function=None)
+    assert refreshed.metadata == (
         {"embedding_model": MODEL, "keep": "existing"} if existing else {"embedding_model": MODEL}
     )
 
@@ -510,7 +583,7 @@ if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
     case, fixture_directory = sys.argv[1:]
     tmp_path = Path(fixture_directory)
-    client = chromadb.PersistentClient(
+    client = None if case == "csv-new" else chromadb.PersistentClient(
         path=str(tmp_path / "chroma"), settings=Settings(anonymized_telemetry=False)
     )
     with pytest.MonkeyPatch.context() as monkeypatch:

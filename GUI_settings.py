@@ -18,7 +18,9 @@ DEFAULT_SETTINGS = {
     'strict_generation_model': False,
     'generation_max_output_tokens': 1024,
     'collection_name': 'html_chunks_text_in_documents',
-    'chromadb_path': r'C:\Windows_software\easy-local-rag\chroma',
+    # New installs start with a portable checkout-relative suggestion.  Opening
+    # it remains an explicit user action and saved paths continue to win.
+    'chromadb_path': os.path.join(os.path.dirname(os.path.abspath(__file__)), 'chroma'),
     'system_message': 'You are a helpful assistant. You will give precise and concise answers from the given context. If the context does not have the answer then give it from your knowledge.',
     'top_k': 5,
     'additional_unique_files': 5,
@@ -152,6 +154,7 @@ def load_settings(window, settings):
         if strict_checkbox is not None:
             strict_checkbox.setChecked(bool(settings.get('strict_generation_model', False)))
         window.chromadb_path_edit.setText(settings['chromadb_path'])
+        window.collection_combo.setCurrentText(settings['collection_name'])
         window.system_message_edit.setText(settings['system_message'])
         window.top_k_spin.setValue(settings['top_k'])
         window.alpha_spin.setValue(settings['alpha'])

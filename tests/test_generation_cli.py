@@ -247,6 +247,7 @@ def test_default_mode_uses_groq_without_ollama_generation_client(monkeypatch):
         backend.main(
             [],
             router_factory=factory,
+            collection_opener=lambda *_: object(),
             input_fn=lambda prompt: next(answers),
             stdout=output,
         )

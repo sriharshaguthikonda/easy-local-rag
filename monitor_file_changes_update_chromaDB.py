@@ -3,43 +3,17 @@ import time
 import logging
 from watchdog.observers import Observer
 from watchdog.events import FileSystemEventHandler
-import nltk
 from pathlib import Path
-
-
-from Semantic_chunking import (
-    extract_text_from_html,
-    split_into_chunks,
-    generate_chunk_id,
-)
-
-from Generate_embeddings import check_gpu_temperature
-
 
 # Import the required functions
 import ollama
 import json
-import chromadb
-from chromadb.config import Settings
 
 from chroma_hybrid_retrieval import (
-    canonical_store_path, persistent_selection, store_lock, watcher_chunks,
+    ChromaAccessError, open_writer_collection, persistent_selection, watcher_chunks,
 )
 from rag_config import get_optional_path, get_path
-from embedding_contract import (
-    DEFAULT_EMBEDDING_MODEL,
-    open_collection_for_embedding_write,
-    validate_embedding_compatibility,
-)
-
-# Set the NLTK data path to include an optional user-configured directory.
-nltk_data_path = get_optional_path("EASY_RAG_NLTK_DATA")
-if nltk_data_path:
-    nltk.data.path.append(str(nltk_data_path))
-
-# Download the 'punkt_tab' resource if not already available
-nltk.download("punkt_tab")
-
+from embedding_contract import DEFAULT_EMBEDDING_MODEL
 
 RED = "\033[91m"
 RESET_COLOR = "\033[0m"
@@ -68,43 +42,7 @@ file_mod_times = {}
 
 
 collection_name = "html_chunks_text_in_documents"  # Ensure the collection name matches
-STORE_PATH = canonical_store_path("./chroma")
-with store_lock(STORE_PATH):
-    client = chromadb.PersistentClient(path=STORE_PATH, settings=Settings())
-    collection = open_collection_for_embedding_write(client, collection_name, DEFAULT_EMBEDDING_MODEL)
-
-
-def is_file_in_chromadb(file_path, modification_time):
-    """Check if the file is already in ChromaDB."""
-
-    results = collection.get(where={"file_name": file_path})
-    print(len(results["metadatas"]))
-    # pprint.pprint(results)  # Debugging: Print the results to inspect the structure
-
-    return len(results["metadatas"]) > 1
-
-
-def get_existing_chunk_hashes(file_path, modification_time):
-    """Get existing chunk hashes from ChromaDB for a specific file."""
-
-    results = collection.get(where={"file_name": file_path})
-    # pprint.pprint(results)  # Debugging: Print the results to inspect the structure
-
-    return {result["id"] for result in results["file_name"]}
-
-
-def check_existing_chunks(collection, chunk_ids):
-    """Check which chunk IDs are not present in the database."""
-    try:
-        chunk_ids = list(set(chunk_ids))  # Deduplicate chunk_ids
-        results = collection.get(ids=chunk_ids, include=["metadatas"])
-        existing_ids = set(results["ids"]) if results else set()
-        missing_ids = set(chunk_ids) - existing_ids
-        logging.info(f"Existing chunk IDs: {existing_ids}")
-        return list(missing_ids)
-    except Exception as e:
-        logging.error(f"Error checking existing chunks: {e}")
-        return chunk_ids
+STORE_PATH = Path.cwd() / "chroma"
 
 
 class FileChangeHandler(FileSystemEventHandler):
@@ -121,6 +59,15 @@ class FileChangeHandler(FileSystemEventHandler):
                     self.existing_data = []
         else:
             self.existing_data = []
+        self._writer_collection = None
+
+    def _get_writer_collection(self):
+        """Cache a successful selection so failed opens remain retryable."""
+        if self._writer_collection is None:
+            self._writer_collection = open_writer_collection(
+                STORE_PATH, collection_name, DEFAULT_EMBEDDING_MODEL,
+            )
+        return self._writer_collection
 
     def on_created(self, event):
         """Triggered when a new file is created."""
@@ -147,7 +94,11 @@ class FileChangeHandler(FileSystemEventHandler):
     def process_file(self, file_path):
         """Process new or modified files."""
         try:
+            if Path(file_path).suffix.lower() not in {".html", ".htm", ".xhtml", ".shtml", ".dhtml"}:
+                return
             modification_time = os.path.getmtime(file_path)
+
+            from Semantic_chunking import extract_text_from_html, generate_chunk_id, split_into_chunks
 
             # Extract text and create chunks
             text = extract_text_from_html(file_path)
@@ -177,13 +128,8 @@ class FileChangeHandler(FileSystemEventHandler):
             # Check which chunks are missing from the database
             if not chunk_ids:
                 return
-            selection = persistent_selection(collection)
-            if selection:
-                missing_chunk_ids = watcher_chunks(selection, DEFAULT_EMBEDDING_MODEL, chunk_ids)
-            else:
-                validate_embedding_compatibility(collection, DEFAULT_EMBEDDING_MODEL, for_write=True)
-                missing_chunk_ids = check_existing_chunks(collection, chunk_ids)
-            missing_chunk_ids = set(missing_chunk_ids)
+            selection = persistent_selection(self._get_writer_collection())
+            missing_chunk_ids = set(watcher_chunks(selection, DEFAULT_EMBEDDING_MODEL, chunk_ids))
 
             if not missing_chunk_ids:
                 logging.info(
@@ -202,11 +148,13 @@ class FileChangeHandler(FileSystemEventHandler):
             embeddings = []
             processed_chunks = []
 
+            from Generate_embeddings import check_gpu_temperature
+
             for chunk in new_chunks:
                 response = ollama.embeddings(
                     model=DEFAULT_EMBEDDING_MODEL, prompt=chunk["text"]
                 )
-                
+
                 # Check GPU temperature if available
                 gpu_temp = check_gpu_temperature()
                 if gpu_temp is not None and gpu_temp > 51:
@@ -234,22 +182,13 @@ class FileChangeHandler(FileSystemEventHandler):
                     }
                     for chunk in processed_chunks
                 ]
-                if selection:
-                    added = set(watcher_chunks(
-                        selection, DEFAULT_EMBEDDING_MODEL, ids,
-                        dict(embeddings=embeddings, documents=documents, metadatas=metadatas),
-                    ))
-                    processed_chunks = [
-                        chunk for key, chunk in zip(ids, processed_chunks) if key in added
-                    ]
-                    if not added:
-                        return
-                else:
-                    validate_embedding_compatibility(collection, DEFAULT_EMBEDDING_MODEL, for_write=True)
-                    collection.add(
-                        embeddings=embeddings, documents=documents, metadatas=metadatas, ids=ids,
-                    )
-                    added = ids
+                added = set(watcher_chunks(
+                    selection, DEFAULT_EMBEDDING_MODEL, ids,
+                    dict(embeddings=embeddings, documents=documents, metadatas=metadatas),
+                ))
+                if not added:
+                    return
+                processed_chunks = [chunk for key, chunk in zip(ids, processed_chunks) if key in added]
                 logging.info(f"Added {len(added)} new chunks to ChromaDB")
 
                 # Update vault.json
@@ -260,6 +199,12 @@ class FileChangeHandler(FileSystemEventHandler):
                 }
                 self._update_vault_json(new_entry)
 
+        except ChromaAccessError as error:
+            if self._writer_collection is not None and error.code in {"changed", "missing_store"}:
+                logging.error("The watcher destination changed or is missing. Restore the original Chroma store "
+                              "and retry, or restart the watcher to select the intended store.")
+            else:
+                logging.error("Chroma watcher could not process the file. %s", error)
         except Exception as e:
             logging.error(f"Error processing file {file_path}: {e}")
 
@@ -287,7 +232,16 @@ def scan_initial_files(folder_path, handler):
 
 
 def monitor_folder(folder_path):
-    """Sets up the folder monitoring."""
+    """Set up initial indexing and watch for eligible changes."""
+    import nltk
+
+    nltk_data_path = get_optional_path("EASY_RAG_NLTK_DATA")
+    if nltk_data_path and str(nltk_data_path) not in nltk.data.path:
+        nltk.data.path.append(str(nltk_data_path))
+    try:
+        nltk.data.find("tokenizers/punkt_tab")
+    except LookupError:
+        nltk.download("punkt_tab")
     logging.info(f"Starting to monitor folder: {folder_path}")
     handler = FileChangeHandler(folder_path)
     scan_initial_files(folder_path, handler)

@@ -29,7 +29,7 @@ import subprocess
 
 from GUI_chat import ChatFunctionalityMixin
 from GUI_models import ModelLoadingMixin
-from GUI_chromadb import ChromaDBMixin
+from GUI_chromadb import ChromaAccessError, ChromaDBMixin
 from GUI_direct_search import DirectSearchMixin
 
 import GUI_settings
@@ -102,7 +102,7 @@ class RAGChatGUI(ChromaDBMixin, DirectSearchMixin, ModelLoadingMixin, ChatFuncti
         self.apply_dark_theme()
         print("  Calling load_settings...")
         self.load_settings()
-        print("  __init__ complete - DB will connect after show")
+        print("  __init__ complete - Chroma is disconnected")
         
     def init_ui(self):
         # Central widget
@@ -141,7 +141,7 @@ class RAGChatGUI(ChromaDBMixin, DirectSearchMixin, ModelLoadingMixin, ChatFuncti
         self.progress_bar.setMaximumWidth(200)
         self.progress_bar.setVisible(False)
         self.statusBar.addPermanentWidget(self.progress_bar)
-        self.statusBar.showMessage("Ready")
+        self.statusBar.showMessage("Choose an existing Chroma store and connect, or ingest documents first.")
 
         # Self-test: schedule after UI is ready; will wait for Chroma connection
         if self.self_test_enabled:
@@ -184,10 +184,10 @@ class RAGChatGUI(ChromaDBMixin, DirectSearchMixin, ModelLoadingMixin, ChatFuncti
         toolbar.addSeparator()
         
         # Reconnect DB
-        reconnect_action = QAction("🔄 Reconnect DB", self)
-        reconnect_action.triggered.connect(self.connect_chromadb)
+        reconnect_action = QAction("🔄 Reconnect Chroma", self)
+        reconnect_action.triggered.connect(lambda: self.connect_chromadb())
         toolbar.addAction(reconnect_action)
-        self.connection_status_label = QLabel("Disconnected")
+        self.connection_status_label = QLabel("Disconnected · Choose a store and connect")
         self.connection_status_label.setStyleSheet("color: #E74C3C; margin-left: 8px;")
         toolbar.addWidget(self.connection_status_label)
         
@@ -279,11 +279,15 @@ class RAGChatGUI(ChromaDBMixin, DirectSearchMixin, ModelLoadingMixin, ChatFuncti
         
         self.collection_combo = QComboBox()
         self.collection_combo.setEditable(True)
+        self.collection_combo.setCurrentText(self.settings["collection_name"])
         db_layout.addRow("Collection:", self.collection_combo)
         
         refresh_btn = QPushButton("🔄 Refresh Collections")
         refresh_btn.clicked.connect(self.refresh_collections)
         db_layout.addRow("", refresh_btn)
+        connect_btn = QPushButton("Connect")
+        connect_btn.clicked.connect(lambda: self.connect_chromadb())
+        db_layout.addRow("", connect_btn)
         self.enter_to_send_checkbox = QCheckBox("Enter to send (Shift+Enter for newline)")
         self.enter_to_send_checkbox.stateChanged.connect(self.update_chat_input_placeholder)
         db_layout.addRow("", self.enter_to_send_checkbox)
@@ -467,8 +471,8 @@ class RAGChatGUI(ChromaDBMixin, DirectSearchMixin, ModelLoadingMixin, ChatFuncti
         self.direct_filter_input = QLineEdit()
         self.direct_filter_input.setPlaceholderText("Filter by file/snippet...")
         self.direct_filter_input.textChanged.connect(self.invalidate_direct_results)
-        self.collection_combo.currentTextChanged.connect(self.invalidate_direct_results)
-        self.chromadb_path_edit.textChanged.connect(self.invalidate_direct_results)
+        self.collection_combo.currentTextChanged.connect(self._clear_chroma_selection)
+        self.chromadb_path_edit.textChanged.connect(self._clear_chroma_selection)
         toolbar_layout.addWidget(self.direct_filter_input)
 
         toolbar_layout.addWidget(QLabel("Top K:"))
@@ -596,7 +600,11 @@ class RAGChatGUI(ChromaDBMixin, DirectSearchMixin, ModelLoadingMixin, ChatFuncti
     
     def get_relevant_context_hybrid(self, user_input):
         """Get relevant context using hybrid search - runs in main thread"""
-        return GUI_context.get_relevant_context_hybrid(self.settings, user_input)
+        settings = self.settings.copy()
+        if self.collection is not None:
+            settings["collection_id"] = str(self.collection.id)
+            settings["chroma_file_identity"] = self.collection.file_identity
+        return GUI_context.get_relevant_context_hybrid(settings, user_input)
     
     def rewrite_input_and_generate_synonyms(self, user_input):
         """Rewrite query and generate synonyms using Groq"""
@@ -763,7 +771,7 @@ class RAGChatGUI(ChromaDBMixin, DirectSearchMixin, ModelLoadingMixin, ChatFuncti
             # Group by file
             files = {}
             for id_, meta, doc in zip(results['ids'], results['metadatas'], results['documents']):
-                fn = meta.get('file_name', 'Unknown')
+                fn = (meta or {}).get('file_name', 'Unknown')
                 if fn not in files:
                     files[fn] = []
                 files[fn].append({'id': id_, 'meta': meta, 'doc': doc})
@@ -774,7 +782,7 @@ class RAGChatGUI(ChromaDBMixin, DirectSearchMixin, ModelLoadingMixin, ChatFuncti
                 
                 for item in items:
                     child = QTreeWidgetItem([
-                        item['doc'][:50] + "...",
+                        (item['doc'] or '')[:50] + "...",
                         item['id'],
                         ""
                     ])
@@ -783,8 +791,9 @@ class RAGChatGUI(ChromaDBMixin, DirectSearchMixin, ModelLoadingMixin, ChatFuncti
                     
             self.statusBar.showMessage(f"Loaded {len(results['ids'])} items from {len(files)} files", 3000)
             
-        except Exception as e:
-            QMessageBox.warning(self, "Error", f"Failed to browse collection: {e}")
+        except ChromaAccessError as error:
+            self._clear_chroma_selection()
+            self._show_access_error(error, show_errors=True)
             
     def show_collection_item(self, item, column):
         data = item.data(0, Qt.UserRole)
@@ -909,11 +918,10 @@ def main():
         window = RAGChatGUI()
         print("Window created, showing...")
         window.show()
-        print("Window shown, loading models and connecting to DB...")
-        # Load models and connect to DB after window is shown
+        print("Window shown, loading models; Chroma stays disconnected until explicitly selected...")
+        # Loading provider catalogues is independent from an existing local corpus.
         QTimer.singleShot(100, window.load_groq_models)
         QTimer.singleShot(200, window.load_ollama_models)
-        QTimer.singleShot(300, window.connect_chromadb)
         print("Entering event loop...")
         sys.exit(app.exec_())
     except Exception as e:

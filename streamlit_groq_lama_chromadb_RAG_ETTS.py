@@ -19,6 +19,8 @@ import threading
 import subprocess
 
 from pathlib import Path
+from chroma_hybrid_retrieval import ChromaAccessError
+from offline_search import reader_error_message
 from urllib.parse import urljoin
 
 
@@ -29,8 +31,6 @@ import time
 import json
 
 
-import chromadb
-from chromadb.config import DEFAULT_TENANT, DEFAULT_DATABASE, Settings
 
 import speech_recognition as sr
 
@@ -688,10 +688,18 @@ def get_relevant_context_hybrid(
     router=None,
     strict=False,
     cancelled=None,
+    selected_collection=None,
 ):
-    from chroma_hybrid_retrieval import RetrievalError, search_collection, search_keywords
+    from chroma_hybrid_retrieval import (
+        ChromaAccessError, ChromaSelection, RetrievalError, search_collection, search_keywords,
+    )
 
     try:
+        selected = selected_collection if selected_collection is not None else collection
+        if selected is None:
+            raise ChromaAccessError("missing_store")
+        if isinstance(selected, ChromaSelection):
+            selected.validate_for_retrieval(model)
         if rewrite:
             rewrite_options = {}
             if router is not None:
@@ -712,7 +720,7 @@ def get_relevant_context_hybrid(
         requested_model = model
         words = search_keywords(rewritten_input, synonym_dict) if keyword_match else []
         results = search_collection(
-            collection, user_input, embedding_model=requested_model,
+            selected, user_input, embedding_model=requested_model,
             embed=lambda: ollama.embeddings(
                 model=requested_model, prompt=rewritten_input, keep_alive=-1,
             )["embedding"],
@@ -742,6 +750,8 @@ def get_relevant_context_hybrid(
         context = "\n\n".join(row["document"] for row in results)
         return context, sources
 
+    except ChromaAccessError:
+        raise
     except (EmbeddingContractError, RetrievalError) as error:
         raise RuntimeError(f"Retrieval failed: {error}") from error
     except Exception as error:
@@ -823,12 +833,7 @@ collection = None
 
 def initialize_collection():
     global collection
-    client = chromadb.PersistentClient(
-        settings=Settings(anonymized_telemetry=False),
-        tenant=DEFAULT_TENANT,
-        database=DEFAULT_DATABASE,
-    )
-    collection = client.get_collection(collection_name)
+    collection = _open_backend_collection("./chroma", collection_name)
     return collection
 
 
@@ -853,15 +858,9 @@ def build_parser():
 
 
 def _open_backend_collection(path=None, name=collection_name):
-    if path is None:
-        return initialize_collection()
-    local_client = chromadb.PersistentClient(
-        path=path,
-        settings=Settings(anonymized_telemetry=False),
-        tenant=DEFAULT_TENANT,
-        database=DEFAULT_DATABASE,
-    )
-    return local_client.get_collection(name)
+    from chroma_hybrid_retrieval import open_existing_collection
+
+    return open_existing_collection(path or "./chroma", name)
 
 
 def _safe_error_code(error, default="generation_error"):
@@ -897,7 +896,7 @@ def _write_offline_results(local_collection, query, searcher, stdout):
         stdout.write(json.dumps(results, default=str) + "\n")
         return True
     except Exception as error:
-        stdout.write(f"Offline search failed: {_safe_error_code(error, 'offline_search_failed')}\n")
+        stdout.write(f"Offline search failed: {reader_error_message(error)}\n")
         return False
 
 def main(
@@ -922,9 +921,11 @@ def main(
             from offline_search import search_documents
 
             searcher = search_documents
-        local_collection = collection_opener(
-            "./chroma", collection_name
-        )
+        try:
+            local_collection = collection_opener("./chroma", collection_name)
+        except ChromaAccessError as error:
+            stdout.write(f"Offline search failed: {reader_error_message(error)}\n")
+            return 1
         return 0 if _write_offline_results(
             local_collection, args.offline_search, searcher, stdout
         ) else 1
@@ -952,7 +953,11 @@ def main(
 
     if collection_opener is None:
         collection_opener = lambda _path, _name: _open_backend_collection()
-    collection = collection_opener(None, collection_name)
+    try:
+        collection = collection_opener("./chroma", collection_name)
+    except ChromaAccessError as error:
+        stdout.write(f"Local collection unavailable: {reader_error_message(error)}\n")
+        return 1
     conversation_history = []
     dont_read_tts = False
     just_query_file_search = False

@@ -326,6 +326,11 @@ def test_direct_search_retains_modes_and_scopes_optional_rewrite(
         assert payload["embedding_model"] == "index-embedding"
         return SimpleNamespace(returncode=0, stdout='{"results": [{"file_name": "source"}]}')
 
+    def validate(path, name, **_expected):
+        assert path == name == "unused"
+        assert not calls
+
+    monkeypatch.setattr(GUI_direct_search, "validate_existing_collection", validate)
     monkeypatch.setattr(GUI_direct_search.subprocess, "run", fake_subprocess)
     worker = GUI_direct_search.DirectSearchSubprocessWorker(
         query="original", chroma_path="unused", collection_name="unused",

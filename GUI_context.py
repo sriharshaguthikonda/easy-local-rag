@@ -5,7 +5,7 @@ import json
 import subprocess
 
 from groq import Groq
-from chroma_hybrid_retrieval import CAPTURE_PROCESS_TIMEOUT
+from chroma_hybrid_retrieval import CAPTURE_PROCESS_TIMEOUT, ChromaAccessError, validate_existing_collection
 
 
 def rewrite_input_and_generate_synonyms(settings, user_input, *, on_result=None):
@@ -72,12 +72,20 @@ def rewrite_input_and_generate_synonyms(settings, user_input, *, on_result=None)
 
 def get_relevant_context_hybrid(settings, user_input):
     """Retrieve evidence in the isolated Chroma process used by Qt."""
+    # This happens before any rewrite provider request.  A selected path/name
+    # is a capability and must still refer to the same store and collection.
+    validate_existing_collection(
+        settings["chromadb_path"], settings["collection_name"],
+        embedding_model=settings["embedding_model"], expected_id=settings.get("collection_id"),
+        expected_file_identity=settings.get("chroma_file_identity"),
+    )
     rewritten, synonyms = rewrite_input_and_generate_synonyms(settings, user_input)
 
     request = {
         "chromadb_path": settings["chromadb_path"],
         "collection_name": settings["collection_name"],
         "collection_id": settings.get("collection_id"),
+        "chroma_file_identity": settings.get("chroma_file_identity"),
         "embedding_model": settings["embedding_model"],
         "query": user_input,
         "rewritten": rewritten,
@@ -89,14 +97,25 @@ def get_relevant_context_hybrid(settings, user_input):
         "hybrid": True,
     }
     helper = os.path.join(os.path.dirname(os.path.abspath(__file__)), "GUI_chromadb_helper.py")
-    result = subprocess.run(
-        [sys.executable, helper], input=json.dumps(request), capture_output=True,
-        encoding="utf-8", env={**os.environ, "PYTHONIOENCODING": "utf-8"},
-        timeout=CAPTURE_PROCESS_TIMEOUT,
-    )
-    if result.returncode:
-        raise RuntimeError(f"ChromaDB helper failed with status {result.returncode}")
-    output = json.loads(result.stdout)
-    if not output["success"]:
-        raise RuntimeError(f"ChromaDB query failed: {output['error']}")
-    return output["results"]
+    try:
+        result = subprocess.run(
+            [sys.executable, helper], input=json.dumps(request), capture_output=True,
+            encoding="utf-8", env={**os.environ, "PYTHONIOENCODING": "utf-8"},
+            timeout=CAPTURE_PROCESS_TIMEOUT,
+        )
+        if result.returncode:
+            raise ChromaAccessError("unavailable_store")
+        output = json.loads(result.stdout)
+    except subprocess.TimeoutExpired as error:
+        raise ChromaAccessError("busy") from error
+    except (OSError, ValueError) as error:
+        raise ChromaAccessError("unavailable_store") from error
+    if isinstance(output, dict):
+        if output.get("success") is True and isinstance(output.get("results"), list):
+            return output["results"]
+        code = output.get("access_code")
+        if isinstance(code, str) and code in ChromaAccessError.MESSAGES:
+            raise ChromaAccessError(code)
+        if isinstance(output.get("error"), str):
+            raise RuntimeError(output["error"])
+    raise ChromaAccessError("unavailable_store")

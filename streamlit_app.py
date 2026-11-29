@@ -6,6 +6,7 @@ import queue
 import threading
 import webbrowser
 from datetime import datetime
+from functools import partial
 from html import escape
 from pathlib import Path
 from typing import NamedTuple
@@ -15,7 +16,9 @@ from dotenv import load_dotenv
 
 from conversation_import import apply_uploaded_conversation
 from generation_models import GenerationError, _cancel_requested, groq_router, ollama_router
-from offline_search import open_local_collection, search_documents
+from chroma_hybrid_retrieval import ChromaAccessError, ChromaSelection
+from embedding_contract import EmbeddingContractError
+from offline_search import open_local_collection, reader_error_message, search_documents
 from rag_prompting import (
     AnswerPreparationError,
     AnswerResult,
@@ -38,11 +41,51 @@ def _require_rag_backend():
     return rag_backend
 
 
-def get_relevant_context_hybrid(prompt, **options):
+def _bound_retriever(selection):
     backend = _require_rag_backend()
-    if backend.collection is None:
-        backend.initialize_collection()
-    return backend.get_relevant_context_hybrid(prompt, **options)
+    return partial(backend.get_relevant_context_hybrid, selected_collection=selection)
+
+
+def get_relevant_context_hybrid(prompt, **options):
+    return _bound_retriever(_session_collection())(prompt, **options)
+
+
+def chroma_configuration():
+    """Return the explicitly configured local store without opening Chroma."""
+    return (
+        os.environ.get("EASY_RAG_CHROMA_DIR", "./chroma"),
+        os.environ.get("EASY_RAG_CHROMA_COLLECTION", "html_chunks_temp"),
+    )
+
+
+def clear_search_evidence():
+    """Drop evidence tied to a failed or replaced selection, keeping chat history."""
+    st.session_state["current_sources"] = []
+    st.session_state["current_citations"] = []
+
+
+def _synchronize_chroma_scope():
+    key = chroma_configuration()
+    prior = st.session_state.get("chroma_selection_key")
+    if prior is not None and prior != key:
+        _clear_session_selection()
+    st.session_state["chroma_selection_key"] = key
+    return key
+
+
+def _clear_session_selection():
+    request_generation_cancel()
+    st.session_state["chroma_selection"] = None
+    clear_search_evidence()
+
+
+def _session_collection():
+    path, name = _synchronize_chroma_scope()
+    selection = st.session_state.get("chroma_selection")
+    if selection is None:
+        selection = open_local_collection(path, name)
+        st.session_state["chroma_selection"] = selection
+    return selection
 
 
 def _tts_worker_loop(tts_queue):
@@ -97,6 +140,8 @@ def _initialize_session():
         "last_generation_warning": None,
         "last_model_status": None,
         "last_answer_result": None,
+        "chroma_selection": None,
+        "chroma_selection_key": None,
     }
     for key, value in defaults.items():
         st.session_state.setdefault(key, value)
@@ -408,6 +453,9 @@ class GenerationJob:
         self.outcome = None
         self.published = False
         self.thread = None
+        self.selection = None
+        self.selection_key = None
+        self.access_error = None
 
     def take_outcome(self):
         with self.lock:
@@ -431,7 +479,12 @@ def _run_generation_job(job, router, **request):
                 cancelled=job.cancel_event.is_set, **request,
             )
             result = _generate_prepared(router, prepared, job.provider, job.cancel_event.is_set)
-    except Exception:
+    except (ChromaAccessError, EmbeddingContractError) as error:
+        job.access_error = error
+        result = AnswerResult(AnswerStatus.INSUFFICIENT_EVIDENCE, provider=job.provider)
+    except Exception as error:
+        if prepared is None and isinstance(error.__cause__, EmbeddingContractError):
+            job.access_error = error.__cause__
         status = AnswerStatus.PROVIDER_FAILED if prepared else AnswerStatus.INSUFFICIENT_EVIDENCE
         result = AnswerResult(status, provider=job.provider)
     with job.lock:
@@ -449,8 +502,12 @@ def start_generation_job(
     """Start one non-blocking generation per Streamlit session."""
     if (active := _active_generation_job()) is not None:
         return active
-    selected_router = router if router is not None else _session_router(provider)
     job = GenerationJob(user_input, provider)
+    if retrieve is None:
+        job.selection = _session_collection()
+        job.selection_key = st.session_state.get("chroma_selection_key")
+        retrieve = _bound_retriever(job.selection)
+    selected_router = router if router is not None else _session_router(provider)
     job.thread = threading.Thread(
         target=_run_generation_job,
         args=(job, selected_router),
@@ -504,8 +561,21 @@ def _generation_observer_impl():
     prepared, result = outcome
     st.session_state.generation_job = None
     try:
-        sources = prepared.metadata if prepared is not None else []
-        _publish_answer(result, sources, job.question, job.provider)
+        if job.selection is not None and (
+            job.selection_key != chroma_configuration()
+            or job.selection is not st.session_state.get("chroma_selection")
+        ):
+            clear_search_evidence()
+        else:
+            if job.access_error is not None:
+                raise job.access_error
+            if job.selection is not None:
+                job.selection.validate()
+            sources = prepared.metadata if prepared is not None else []
+            _publish_answer(result, sources, job.question, job.provider)
+    except Exception as error:
+        clear_search_evidence()
+        st.session_state.last_generation_error = reader_error_message(error)
     finally:
         rerun = getattr(st, "rerun", None)
         if callable(rerun):
@@ -520,8 +590,10 @@ _generation_observer = (
 
 
 def _offline_sources(query):
-    collection = open_local_collection("./chroma", "html_chunks_temp")
+    collection = _session_collection()
     matches = search_documents(collection, query)
+    if not matches and isinstance(collection, ChromaSelection) and collection.count() == 0:
+        raise ChromaAccessError("empty_collection")
     return build_numbered_sources([
         {
             **record["metadata"],
@@ -610,12 +682,15 @@ def render_source_documents(metadata, cited_ids):
 def main():
     _configure_page()
     _initialize_session()
+    _synchronize_chroma_scope()
     active_job = _active_generation_job()
     sources_col, main_col, analytics_col = st.columns([1, 2, 1])
 
     # Initialize all settings first in the sidebar
     with st.sidebar:
         st.title("Settings ⚙️")
+        st.caption("Use an existing Chroma store or ingest documents first. Set EASY_RAG_CHROMA_DIR and EASY_RAG_CHROMA_COLLECTION to select a store.")
+        st.button("Reconnect Chroma on next query", on_click=_clear_session_selection, disabled=active_job is not None)
         provider, router, preferred, strict = _generation_settings(
             active=active_job is not None
         )
@@ -724,6 +799,7 @@ def main():
         metadata = None
         cited_ids = []
         if prompt:
+            clear_search_evidence()
             with st.chat_message("user"):
                 st.text(prompt)
                 st.session_state.message_timestamps.append(datetime.now())
@@ -732,26 +808,32 @@ def main():
                 with st.chat_message("assistant"):
                     try:
                         metadata = _offline_sources(prompt)
-                    except Exception:
-                        st.error("The local search collection could not be read.")
+                    except Exception as error:
+                        clear_search_evidence()
+                        st.error(reader_error_message(error))
                         metadata = []
                     else:
                         if not metadata:
                             st.info("No matching local documents.")
             elif active_job is None:
-                active_job = start_generation_job(
-                    prompt,
-                    system_message,
-                    temperature,
-                    chat_mode,
-                    context_window,
-                    provider=provider,
-                    preferred=preferred,
-                    router=router,
-                    strict=strict,
-                )
-                with st.chat_message("assistant"):
-                    _generation_observer()
+                try:
+                    active_job = start_generation_job(
+                        prompt,
+                        system_message,
+                        temperature,
+                        chat_mode,
+                        context_window,
+                        provider=provider,
+                        preferred=preferred,
+                        router=router,
+                        strict=strict,
+                    )
+                except Exception as error:
+                    with st.chat_message("assistant"):
+                        st.error(reader_error_message(error))
+                else:
+                    with st.chat_message("assistant"):
+                        _generation_observer()
         elif active_job is not None:
             with st.chat_message("user"):
                 st.text(active_job.question)

@@ -28,15 +28,15 @@ from contextlib import contextmanager
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from tqdm import tqdm
-import chromadb
-from chromadb.config import DEFAULT_TENANT, DEFAULT_DATABASE, Settings
 import winsound
 
-from chroma_hybrid_retrieval import canonical_store_path, open_client, persistent_selection, store_lock
+from chroma_hybrid_retrieval import (
+    ChromaAccessError, open_selected_writer, open_writer_collection,
+    persistent_selection, store_lock,
+)
 from embedding_contract import (
     DEFAULT_EMBEDDING_MODEL,
     EmbeddingContractError,
-    open_collection_for_embedding_write,
     validate_embedding_compatibility,
 )
 """TODO 1: Update the `csv_path` variable to point to the location of your processed data CSV file."""
@@ -46,16 +46,11 @@ from embedding_contract import (
 
 csv_path = "processed_data.csv"
 collection_name = "html_chunks_text_in_documents"
-STORE_PATH = canonical_store_path("./chroma")
+STORE_PATH = Path.cwd() / "chroma"
 
 
 def init_chromadb():
-    client = chromadb.PersistentClient(
-        path=STORE_PATH, settings=Settings(),
-        tenant=DEFAULT_TENANT,
-        database=DEFAULT_DATABASE,
-    )
-    return open_collection_for_embedding_write(client, collection_name, DEFAULT_EMBEDDING_MODEL)
+    return open_writer_collection(STORE_PATH, collection_name, DEFAULT_EMBEDDING_MODEL)
 
 
 def _load_provenance(path):
@@ -163,48 +158,62 @@ def insert_batches_to_chromadb(collection, csv_path, batch_size=5460):
         raise ValueError("CSV batch size must be a positive integer.")
     with _validated_csv_snapshot(csv_path) as (snapshot, model):
         if collection is None:
-            with store_lock(STORE_PATH):
-                collection = init_chromadb()
-                validate_embedding_compatibility(collection, model, for_write=True)
-                _write_csv_batches(collection, snapshot, batch_size)
-        elif (selection := persistent_selection(collection)) is not None:
+            collection = init_chromadb()
+        if (selection := persistent_selection(collection)) is not None:
             # A writer that was given a warm client must reopen the native index.
-            result = subprocess.run(
-                [sys.executable, "-c", "from Text_embeddings_to_chromadb_python import _write_selected_csv; _write_selected_csv()"],
-                cwd=Path(__file__).resolve().parent,
-                input=json.dumps([selection, str(snapshot), model, batch_size]),
-                stdout=subprocess.PIPE, encoding="utf-8",
-                env={**os.environ, "PYTHONIOENCODING": "utf-8"},
-            )
-            if result.returncode:
-                kind, message = json.loads(result.stdout) if result.stdout else (
-                    "RuntimeError", f"CSV writer exited with status {result.returncode}",
+            try:
+                result = subprocess.run(
+                    [sys.executable, "-c", "from Text_embeddings_to_chromadb_python import _write_selected_csv; _write_selected_csv()"],
+                    cwd=Path(__file__).resolve().parent,
+                    input=json.dumps([selection, str(snapshot), model, batch_size]),
+                    stdout=subprocess.PIPE, encoding="utf-8",
+                    env={**os.environ, "PYTHONIOENCODING": "utf-8"},
                 )
-                error_class = EmbeddingContractError if kind == "EmbeddingContractError" else RuntimeError
-                raise error_class(message)
+            except OSError as error:
+                raise ChromaAccessError("unavailable_store") from error
+            if result.returncode:
+                try:
+                    kind, message = json.loads(result.stdout)
+                except (ValueError, TypeError) as error:
+                    raise ChromaAccessError("unavailable_store") from error
+                if not isinstance(message, str):
+                    raise ChromaAccessError("unavailable_store")
+                if kind == "ChromaAccessError" and message in ChromaAccessError.MESSAGES:
+                    raise ChromaAccessError(message)
+                if kind == "EmbeddingContractError":
+                    raise EmbeddingContractError(message)
+                raise ChromaAccessError("unavailable_store")
         else:
             validate_embedding_compatibility(collection, model, for_write=True)
-            _write_csv_batches(collection, snapshot, batch_size)
+            _write_csv_batches(lambda: collection, snapshot, batch_size)
 
 
 def _write_selected_csv():
     selection, snapshot, model, batch_size = json.load(sys.stdin)
+
+    def open_destination():
+        collection = open_selected_writer(selection)
+        validate_embedding_compatibility(collection, model, for_write=True)
+        return collection
+
     try:
         with store_lock(selection["path"]):
-            client = open_client(
-                selection["path"], tenant=selection["tenant"], database=selection["database"],
-            )
-            collection = client.get_collection(selection["name"], embedding_function=None)
-            validate_embedding_compatibility(collection, model, for_write=True)
-            if str(collection.id) != selection["expected_id"]:
-                raise RuntimeError("The selected Chroma collection changed during CSV preflight.")
-            _write_csv_batches(collection, snapshot, batch_size)
-    except Exception as error:
+            _write_csv_batches(open_destination, snapshot, batch_size)
+    except ChromaAccessError as error:
+        print(json.dumps([type(error).__name__, error.code]))
+        sys.exit(1)
+    except EmbeddingContractError as error:
         print(json.dumps([type(error).__name__, str(error)]))
+        sys.exit(1)
+    except PermissionError:
+        print(json.dumps(["ChromaAccessError", "permission"]))
+        sys.exit(1)
+    except Exception:
+        print(json.dumps(["ChromaAccessError", "unavailable_store"]))
         sys.exit(1)
 
 
-def _write_csv_batches(collection, csv_path, batch_size):
+def _write_csv_batches(open_destination, csv_path, batch_size):
     for batch in read_csv_in_batches(csv_path, batch_size):
         ids = []
         metadatas = []
@@ -235,14 +244,17 @@ def _write_csv_batches(collection, csv_path, batch_size):
             )
             embeddings.append(embedding)
 
-        collection.add(
+        open_destination().add(
             embeddings=embeddings, metadatas=metadatas, ids=ids, documents=documents
         )
         print(f"Inserted {len(ids)} records to ChromaDB", file=sys.stderr)
 
 
 def main():
-    insert_batches_to_chromadb(None, csv_path)
+    try:
+        insert_batches_to_chromadb(None, csv_path)
+    except ChromaAccessError as error:
+        raise SystemExit(str(error)) from None
     winsound.Beep(1000, 500)
 
 

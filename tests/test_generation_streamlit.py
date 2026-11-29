@@ -395,6 +395,28 @@ def test_selected_router_and_strict_policy_cross_retrieval_boundary(
     assert retrieval_calls[0][1]["router"] is router
     assert retrieval_calls[0][1]["strict"] is True
 
+
+def test_generation_reports_wrapped_embedding_contract_failure(load_streamlit_app):
+    app, display = load_streamlit_app
+    app._initialize_session()
+    error = app.EmbeddingContractError("Collection was indexed with fixture-a, but the request uses fixture-b.")
+    generated = []
+
+    def retrieve(_query, **_options):
+        raise RuntimeError("Retrieval failed") from error
+
+    job = app.start_generation_job(
+        "question", "system", router=SimpleNamespace(generate=lambda **request: generated.append(request)),
+        retrieve=retrieve,
+    )
+    job.thread.join(timeout=3)
+    assert not job.thread.is_alive()
+    app._generation_observer_impl()
+
+    assert display.session_state.last_generation_error == str(error)
+    assert display.session_state.current_sources == []
+    assert generated == []
+
 @pytest.mark.parametrize("quote", [
     "![synthetic](https://example.invalid/answer-marker) [77].",
     "A quotation with no embedded citation.",
@@ -506,3 +528,114 @@ def test_streamlit_stops_if_budget_would_change_system_or_current_evidence(
     assert answer is None
     assert sources[0]["document"] == "evidence"
     assert display.errors == ["The full evidence does not fit the input budget."]
+
+
+def test_pending_answer_cannot_publish_to_a_replaced_session_selection(
+    load_streamlit_app, monkeypatch,
+):
+    app, display = load_streamlit_app
+    app._initialize_session()
+    display.rerun = lambda: None
+    display.session_state.allow_cloud_speech = True
+    display.session_state.chroma_selection_key = app.chroma_configuration()
+    stale = SimpleNamespace(validate=lambda: pytest.fail("the expired selection was reused"))
+    display.session_state.chroma_selection = stale
+    published = []
+    monkeypatch.setattr(app, "_publish_answer", lambda *args: published.append(args))
+    monkeypatch.setattr(
+        app, "_bound_retriever", lambda selection: (
+            lambda *args, **kwargs: ("evidence", [{"file_name": "source.txt", "document": "evidence"}])
+        ),
+    )
+    job = app.start_generation_job(
+        "Question", "System", provider="ollama", preferred="local-model",
+        router=SimpleNamespace(generate=lambda **request: completed_excerpt("evidence")),
+    )
+    job.thread.join(timeout=3)
+    assert not job.thread.is_alive()
+    display.session_state.chroma_selection = SimpleNamespace(id="new")
+
+    app._generation_observer_impl()
+
+    assert published == []
+    assert display.session_state.current_sources == []
+    assert display.session_state.current_citations == []
+    assert display.session_state.conversation_history == []
+
+
+@pytest.mark.parametrize("cancel_requested", [False, True])
+def test_nonaccepted_answer_cannot_publish_from_changed_selection(
+    load_streamlit_app, monkeypatch, cancel_requested,
+):
+    """A failed/cancelled job must not publish metadata from a replaced store."""
+    app, display = load_streamlit_app
+    app._initialize_session()
+    display.rerun = lambda: None
+    key = app.chroma_configuration()
+    validation_calls = []
+    failure = app.ChromaAccessError("changed")
+
+    def validate():
+        validation_calls.append(True)
+        raise failure
+
+    selection = SimpleNamespace(validate=validate)
+    display.session_state.chroma_selection = selection
+    display.session_state.chroma_selection_key = key
+    display.session_state.current_sources = [{"document": "previous store"}]
+
+    metadata = [{"file_name": "replaced.txt", "document": "stale evidence"}]
+    job = app.GenerationJob("Question", "ollama")
+    job.selection = selection
+    job.selection_key = key
+    job.outcome = (
+        SimpleNamespace(metadata=metadata),
+        app.AnswerResult(app.AnswerStatus.PROVIDER_FAILED, provider="ollama"),
+    )
+    if cancel_requested:
+        job.cancel_event.set()
+    display.session_state.generation_job = job
+
+    published = []
+    monkeypatch.setattr(app, "_publish_answer", lambda *args: published.append(args))
+    app._generation_observer_impl()
+
+    assert validation_calls == [True]
+    assert published == []
+    assert display.session_state.current_sources == []
+    assert display.session_state.current_citations == []
+
+
+@pytest.mark.parametrize("cancel_requested", [False, True])
+def test_nonaccepted_answer_preserves_sources_for_valid_selection(
+    load_streamlit_app, cancel_requested,
+):
+    """Provider failure/cancellation may retain evidence that still validates."""
+    app, display = load_streamlit_app
+    app._initialize_session()
+    display.rerun = lambda: None
+    key = app.chroma_configuration()
+    validation_calls = []
+    selection = SimpleNamespace(
+        validate=lambda: validation_calls.append(True),
+    )
+    display.session_state.chroma_selection = selection
+    display.session_state.chroma_selection_key = key
+    metadata = [{"file_name": "current.txt", "document": "current evidence"}]
+
+    job = app.GenerationJob("Question", "ollama")
+    job.selection = selection
+    job.selection_key = key
+    job.outcome = (
+        SimpleNamespace(metadata=metadata),
+        app.AnswerResult(app.AnswerStatus.PROVIDER_FAILED, provider="ollama"),
+    )
+    if cancel_requested:
+        job.cancel_event.set()
+    display.session_state.generation_job = job
+
+    app._generation_observer_impl()
+
+    assert validation_calls == [True]
+    assert display.session_state.current_sources == metadata
+    assert display.session_state.generation_job is None

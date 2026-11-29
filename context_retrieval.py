@@ -3,14 +3,15 @@ import json
 import threading
 import ollama
 
-from chroma_hybrid_retrieval import RetrievalError, search_collection, search_keywords
+from chroma_hybrid_retrieval import (
+    ChromaAccessError, ChromaSelection, RetrievalError, open_existing_collection,
+    search_collection, search_keywords,
+)
 from embedding_contract import EmbeddingContractError
-import chromadb
 import os
 
 
 from groq import Groq
-from chromadb.config import Settings
 
 from urllib.parse import urljoin
 from pathlib import Path
@@ -138,15 +139,10 @@ def _router_for_rewrite(router=None):
 
 
 def _ensure_collection():
-    global collection
-    if collection is None:
-        local_client = chromadb.PersistentClient(
-            settings=Settings(anonymized_telemetry=False)
-        )
-        collection = local_client.get_collection(
-            name=collection_name, embedding_function=None
-        )
-    return collection
+    if collection is not None:
+        return collection
+    return open_existing_collection("./chroma", collection_name)
+
 
 def rewrite_input_and_generate_synonyms(original_input, *, router=None):
     """Use the shared Groq boundary and preserve the raw query on failure."""
@@ -242,6 +238,9 @@ def get_relevant_context_hybrid(
     router=None,
 ):
     try:
+        selected = _ensure_collection()
+        if isinstance(selected, ChromaSelection):
+            selected.validate_for_retrieval(model)
         if rewrite:
             if router is None:
                 rewritten_input, synonym_dict = rewrite_input_and_generate_synonyms(
@@ -257,7 +256,7 @@ def get_relevant_context_hybrid(
         requested_model = model
         words = search_keywords(rewritten_input, synonym_dict) if keyword_match else []
         results = search_collection(
-            _ensure_collection(), user_input, embedding_model=requested_model,
+            selected, user_input, embedding_model=requested_model,
             embed=lambda: ollama.embeddings(
                 model=requested_model, prompt=rewritten_input, keep_alive=-1,
             )["embedding"],
@@ -282,6 +281,8 @@ def get_relevant_context_hybrid(
         context = "\n\n".join(row["document"] for row in results)
         return context
 
+    except ChromaAccessError:
+        raise
     except (EmbeddingContractError, RetrievalError) as error:
         raise RuntimeError(f"Retrieval failed: {error}") from error
     except Exception as error:
