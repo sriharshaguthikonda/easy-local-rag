@@ -448,3 +448,61 @@ def test_smoke_fixtures_define_a_structural_and_relevance_boundary(qapp, deploym
     # A verbatim but irrelevant excerpt would fail the later live smoke's
     # relevance criterion. The structural validator accepts its exact span.
     assert (quote == row["expected_quote"]) is (row["id"] != "insufficient")
+
+
+def test_qt_lmstudio_admits_selection_guidance_without_rewriting_evidence(qapp, deployment):
+    from GUI_workers import ChatWorker
+    from lmstudio_generation import LMStudioRouter
+    from rag_prompting import build_numbered_sources, prepare_structural_answer
+
+    fixture = json.loads(Path(__file__).with_name("lmstudio_smoke_fixtures.json").read_text(encoding="utf-8"))
+    row = fixture["cases"][2]
+    sources = [{"collection_id": "synthetic-lmstudio-smoke", "chunk_id": row["chunk"],
+                "file_name": row["id"] + ".txt", "document": row["document"]}]
+    baseline = prepare_structural_answer(fixture["system"], row["query"], build_numbered_sources(sources))
+    session = Session(deployment)
+    session.terminal["text"] = json.dumps({"excerpts": [{"alias": 1, "quote": row["expected_quote"]}]})
+    settings = {"generation_provider": "lmstudio", "lmstudio_model": MODEL,
+                "system_message": fixture["system"], "generation_max_output_tokens": 12}
+    worker = ChatWorker(row["query"], settings, sources, [],
+                        router=LMStudioRouter(deployment, session_factory=session.open))
+    results, sink = [], []
+    worker.generation_result.connect(results.append)
+    worker.response_chunk.connect(sink.append)
+    worker.run()
+
+    assert results[0].status is AnswerStatus.STRUCTURALLY_VALIDATED
+    assert results[0].evidence == baseline.evidence
+    assert results[0].excerpts[0].quote == row["expected_quote"]
+    assert len(sink) == 1
+    assert session.requests == ["inspect", "prepare", "predict"]
+    admitted = session.used[-1]
+    baseline_system, baseline_user = baseline.messages()
+    suffix = baseline_user["content"] + "\n" + MARKER
+    assert admitted.endswith(suffix)
+    admitted_system = admitted.removesuffix(suffix)
+    assert all(part in admitted_system for part in baseline_system["content"].split("\n\n"))
+    assert "self-contained" in admitted_system
+    assert "only the requested words" in admitted_system
+    assert "surrounding attribution" in admitted_system
+
+
+def test_qt_lmstudio_empty_excerpts_keep_evidence_without_publication(qapp, deployment):
+    from GUI_workers import ChatWorker
+    from lmstudio_generation import LMStudioRouter
+
+    session = Session(deployment)
+    session.terminal["text"] = '{"excerpts":[]}'
+    settings = {"generation_provider": "lmstudio", "lmstudio_model": MODEL,
+                "system_message": SYSTEM["content"], "generation_max_output_tokens": 12}
+    history, results, sink = [], [], []
+    worker = ChatWorker("Which color is recorded?", settings, [
+        {"collection_id": "synthetic-lmstudio-smoke", "chunk_id": "inspected",
+         "file_name": "inspected.txt", "document": "Fixture Atlas was inspected on Tuesday."},
+    ], history, router=LMStudioRouter(deployment, session_factory=session.open))
+    worker.generation_result.connect(results.append)
+    worker.response_chunk.connect(sink.append)
+    worker.run()
+
+    assert not results[0].accepted and results[0].evidence
+    assert not sink and not history
