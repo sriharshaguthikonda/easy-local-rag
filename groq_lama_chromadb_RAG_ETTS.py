@@ -725,7 +725,7 @@ def get_relevant_context_hybrid(
         if selected is None:
             raise ChromaAccessError("missing_store")
         if isinstance(selected, ChromaSelection):
-            selected.validate()
+            selected.validate_for_retrieval(model)
         if rewrite:
             if router is None:
                 rewritten_input, synonym_and_variant_dict = (

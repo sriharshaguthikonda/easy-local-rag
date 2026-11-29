@@ -698,8 +698,8 @@ def get_relevant_context_hybrid(
         selected = selected_collection if selected_collection is not None else collection
         if selected is None:
             raise ChromaAccessError("missing_store")
-        if isinstance(selected, ChromaSelection) and selected.count() == 0:
-            raise ChromaAccessError("empty_collection")
+        if isinstance(selected, ChromaSelection):
+            selected.validate_for_retrieval(model)
         if rewrite:
             rewrite_options = {}
             if router is not None:

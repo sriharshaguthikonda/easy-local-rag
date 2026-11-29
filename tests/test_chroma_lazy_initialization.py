@@ -167,3 +167,39 @@ def test_worker_failure_recovers_and_cloned_database_does_not_inherit_selection(
                 raise AssertionError("The replacement inherited the prior selection")
         assert replacement.get(limit=1, include=["documents"])["documents"] == ["Fixture evidence"]
     ''')
+
+
+def test_pre_rewrite_validation_refuses_unusable_collections(tmp_path):
+    run_synthetic(tmp_path, '''
+        from embedding_contract import DEFAULT_EMBEDDING_MODEL, EmbeddingContractError
+
+        path = root / "synthetic"
+        name = "synthetic_fixture"
+        model = DEFAULT_EMBEDDING_MODEL
+        selected = hybrid.open_writer_collection(path, name, model)
+
+        def preflight(wanted):
+            hybrid.validate_existing_collection(
+                path, name, embedding_model=wanted, expected_id=selected.id,
+                expected_file_identity=selected.file_identity,
+            )
+
+        try:
+            preflight(model)
+        except hybrid.ChromaAccessError as error:
+            assert error.code == "empty_collection"
+        else:
+            raise AssertionError("An empty collection reached the rewrite boundary")
+
+        hybrid.watcher_chunks(
+            hybrid.persistent_selection(selected), model,
+            ["row"], {"documents": ["Synthetic evidence"], "embeddings": [[1, 0]]},
+        )
+        try:
+            preflight("different-fixture-model")
+        except EmbeddingContractError:
+            pass
+        else:
+            raise AssertionError("An incompatible collection reached the rewrite boundary")
+        preflight(model)
+    ''')

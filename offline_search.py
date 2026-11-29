@@ -11,7 +11,10 @@ def open_local_collection(path, name):
 def reader_error_message(error):
     """Describe access failures without exposing paths or native worker errors."""
     from chroma_hybrid_retrieval import ChromaAccessError
+    from embedding_contract import EmbeddingContractError
 
+    if isinstance(error, EmbeddingContractError):
+        return str(error)
     if not isinstance(error, ChromaAccessError):
         error = ChromaAccessError("unavailable_store")
     return f"{error.code}: {error}"

@@ -2,10 +2,12 @@ import re
 from html import escape
 
 from PyQt5.QtWidgets import QApplication, QMessageBox
+from PyQt5.QtCore import QThread
 from PyQt5.QtGui import QTextCursor
 
 from GUI_workers import ChatWorker, TTSWorker
 from chroma_hybrid_retrieval import ChromaAccessError, ChromaSelection
+from embedding_contract import EmbeddingContractError
 
 
 class ChatFunctionalityMixin:
@@ -112,10 +114,11 @@ class ChatFunctionalityMixin:
             self.on_context_ready(context_results)
             self.set_progress_stage("llm")
         except ChromaAccessError as error:
-            self._clear_chroma_selection()
+            if error.code != "empty_collection":
+                self._clear_chroma_selection()
             self.on_error(str(error))
             return
-        except RuntimeError as error:
+        except (EmbeddingContractError, RuntimeError) as error:
             self.on_error(f"Context retrieval failed: {error}")
             return
 
@@ -149,8 +152,14 @@ class ChatFunctionalityMixin:
         # Add assistant placeholder
         self.append_message("Assistant", "", "#2ECC71", start_only=True)
 
-    def _chat_request_is_current(self):
+    def _chat_signal_sender(self):
         sender = getattr(self, "sender", lambda: None)()
+        if isinstance(sender, QThread) or sender is getattr(self, "_chat_request_worker", None):
+            return sender
+        return None
+
+    def _chat_request_is_current(self):
+        sender = self._chat_signal_sender()
         if sender is None:
             return True
         return (
@@ -158,18 +167,23 @@ class ChatFunctionalityMixin:
             and self._chat_request_epoch == getattr(self, "_chroma_selection_epoch", 0)
         )
 
+    def _validate_chat_selection(self):
+        if isinstance(self.collection, ChromaSelection):
+            try:
+                self.collection.validate()
+            except ChromaAccessError as error:
+                self.on_error(str(error))
+                self._clear_chroma_selection()
+                self.statusBar.showMessage(str(error), 8000)
+                return False
+        return True
+
     def on_response_chunk(self, chunk):
         if not self._chat_request_is_current():
             return
         if not getattr(self, "_streaming_started", False):
-            if isinstance(self.collection, ChromaSelection):
-                try:
-                    self.collection.validate()
-                except ChromaAccessError as error:
-                    self.on_error(str(error))
-                    self._clear_chroma_selection()
-                    self.statusBar.showMessage(str(error), 8000)
-                    return
+            if not self._validate_chat_selection():
+                return
             self._streaming_started = True
             self.set_progress_stage("streaming")
         cursor = self.chat_display.textCursor()
@@ -183,7 +197,7 @@ class ChatFunctionalityMixin:
             f"[on_response_complete] Called, response length={len(response) if response else 0}"
         )
         current = self._chat_request_is_current()
-        sender = getattr(self, "sender", lambda: None)()
+        sender = self._chat_signal_sender()
         if sender is not None and sender is not self.chat_worker:
             return
         self.send_btn.setEnabled(True)
@@ -271,10 +285,13 @@ class ChatFunctionalityMixin:
         """Display the safe selected/actual model status from the router."""
         if not self._chat_request_is_current():
             return
+        if self._chat_signal_sender() is not None and not getattr(self, "_streaming_started", False):
+            if not self._validate_chat_selection():
+                return
         self._last_answer_result = result
         if result is None or not result.accepted:
             return
-        sender = getattr(self, "sender", lambda: None)()
+        sender = self._chat_signal_sender()
         if sender is not None:
             self.conversation_history.extend([
                 {"role": "user", "content": sender.user_input},

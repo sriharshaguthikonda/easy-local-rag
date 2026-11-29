@@ -352,6 +352,61 @@ def csv_fixture(path, rows, *, model=MODEL, dimensions=2):
     return manifest
 
 
+def test_watcher_keeps_original_destination_through_replacement(monkeypatch, tmp_path, watcher_import, caplog):
+    from chroma_hybrid_retrieval import ChromaAccessError, ChromaSelection
+
+    watcher = watcher_import()
+    path = tmp_path / "fixture.html"
+    path.write_text("synthetic", encoding="utf-8")
+    original = ChromaSelection(str(tmp_path), "synthetic_fixture", "original", "tenant", "db", (1, 2))
+    initialize = Mock(return_value=original)
+    current = Mock(side_effect=[ChromaAccessError("changed"), []])
+    monkeypatch.setattr(watcher, "open_writer_collection", initialize)
+    monkeypatch.setattr(watcher, "watcher_chunks", current)
+    embed = stub_embeddings(monkeypatch)
+    handler = watcher.FileChangeHandler(str(tmp_path), str(tmp_path / "vault.json"))
+    handler.process_file(str(path))
+    assert "restart the watcher" in caplog.text.lower()
+    handler.process_file(str(path))
+    initialize.assert_called_once()
+    assert [call.args[0]["expected_id"] for call in current.call_args_list] == ["original", "original"]
+    embed.assert_not_called()
+
+
+@pytest.mark.parametrize("problem", ["changed", "unlabelled", "native_error"])
+def test_csv_worker_revalidates_each_batch_and_sanitizes_native_errors(monkeypatch, tmp_path, capsys, problem):
+    from contextlib import nullcontext
+    from io import StringIO
+
+    import Text_embeddings_to_chromadb_python as importer
+    from chroma_hybrid_retrieval import ChromaAccessError
+
+    path = tmp_path / "fixture.csv"
+    csv_fixture(path, [("first", "one", "a.txt", 1, "[1, 0]"), ("second", "two", "b.txt", 2, "[0, 1]")])
+    original = synthetic_collection({"embedding_model": MODEL})
+    unlabelled = synthetic_collection({})
+    second = {
+        "changed": ChromaAccessError("changed"),
+        "unlabelled": unlabelled,
+        "native_error": RuntimeError("fixture internal diagnostic"),
+    }[problem]
+    monkeypatch.setattr(importer, "open_selected_writer", Mock(side_effect=[original, second]))
+    monkeypatch.setattr(importer, "store_lock", lambda _: nullcontext())
+    monkeypatch.setattr(sys, "stdin", StringIO(json.dumps([{"path": str(tmp_path)}, str(path), MODEL, 1])))
+
+    with pytest.raises(SystemExit):
+        importer._write_selected_csv()
+    original.add.assert_called_once()
+    assert original.add.call_args.kwargs["ids"] == ["first"]
+    unlabelled.add.assert_not_called()
+    kind, detail = json.loads(capsys.readouterr().out)
+    assert (kind, detail) == {
+        "changed": ("ChromaAccessError", "changed"),
+        "unlabelled": ("EmbeddingContractError", "Collection is missing embedding_model metadata. Select a labelled collection or use a new collection name."),
+        "native_error": ("ChromaAccessError", "unavailable_store"),
+    }[problem]
+
+
 @pytest.mark.parametrize("defect", ["missing", "model", "digest", "shape", "nonfinite", "malformed"])
 def test_csv_preflight_precedes_destination_writes(monkeypatch, tmp_path, defect):
     import Text_embeddings_to_chromadb_python as importer

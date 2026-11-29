@@ -17,6 +17,7 @@ from dotenv import load_dotenv
 from conversation_import import apply_uploaded_conversation
 from generation_models import GenerationError, _cancel_requested, groq_router, ollama_router
 from chroma_hybrid_retrieval import ChromaAccessError, ChromaSelection
+from embedding_contract import EmbeddingContractError
 from offline_search import open_local_collection, reader_error_message, search_documents
 from rag_prompting import (
     AnswerPreparationError,
@@ -468,8 +469,6 @@ class GenerationJob:
 
 
 def _run_generation_job(job, router, **request):
-    from chroma_hybrid_retrieval import ChromaAccessError
-
     prepared = None
     try:
         if job.cancel_event.is_set():
@@ -480,7 +479,7 @@ def _run_generation_job(job, router, **request):
                 cancelled=job.cancel_event.is_set, **request,
             )
             result = _generate_prepared(router, prepared, job.provider, job.cancel_event.is_set)
-    except ChromaAccessError as error:
+    except (ChromaAccessError, EmbeddingContractError) as error:
         job.access_error = error
         result = AnswerResult(AnswerStatus.INSUFFICIENT_EVIDENCE, provider=job.provider)
     except Exception:
@@ -568,7 +567,7 @@ def _generation_observer_impl():
         else:
             if job.access_error is not None:
                 raise job.access_error
-            if result.accepted and job.selection is not None:
+            if job.selection is not None:
                 job.selection.validate()
             sources = prepared.metadata if prepared is not None else []
             _publish_answer(result, sources, job.question, job.provider)

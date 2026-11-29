@@ -84,6 +84,9 @@ class ChromaSelection:
     def validate(self):
         _run_operation("validate", persistent_selection(self))
 
+    def validate_for_retrieval(self, embedding_model):
+        _run_operation("ready", persistent_selection(self), embedding_model=embedding_model)
+
 
 def canonical_store_path(path):
     return os.path.normcase(str(Path(path).resolve()))
@@ -224,9 +227,10 @@ def list_existing_collections(path):
     return _run_operation("list", _read_selection(path))
 
 
-def validate_existing_collection(path, name, *, expected_id=None, expected_file_identity=None):
-    """Check an existing collection before a caller sends a query to a provider."""
-    return _run_operation("validate", _read_selection(path, name, expected_id, expected_file_identity))
+def validate_existing_collection(path, name, *, embedding_model, expected_id=None, expected_file_identity=None):
+    """Check that the exact collection can be used before provider rewriting."""
+    selection = _read_selection(path, name, expected_id, expected_file_identity)
+    _run_operation("ready", selection, embedding_model=embedding_model)
 
 
 def _database_identity(database):
@@ -402,7 +406,14 @@ def _read_collection(selection, action, **options):
         if action == "validate":
             return None
         try:
+            if action == "ready":
+                compatible = validate_embedding_compatibility(collection, options["embedding_model"])
+                if not compatible or collection.count() == 0:
+                    raise ChromaAccessError("empty_collection")
+                return None
             return collection.count() if action == "count" else collection.get(**options)
+        except EmbeddingContractError:
+            raise
         except (ChromaError, OSError, ValueError) as error:
             raise ChromaAccessError("unavailable_store") from error
 
@@ -909,7 +920,7 @@ def _main():
         "list": _list_collections, "open_writer": _initialize_writer,
     }
     try:
-        if operation in {"describe", "validate", "count", "get"}:
+        if operation in {"describe", "validate", "ready", "count", "get"}:
             result = _read_collection(selection, operation, **request)
         else:
             result = operations[operation](selection, **request)

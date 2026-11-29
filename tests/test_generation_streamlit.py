@@ -539,3 +539,81 @@ def test_pending_answer_cannot_publish_to_a_replaced_session_selection(
     assert display.session_state.current_sources == []
     assert display.session_state.current_citations == []
     assert display.session_state.conversation_history == []
+
+
+@pytest.mark.parametrize("cancel_requested", [False, True])
+def test_nonaccepted_answer_cannot_publish_from_changed_selection(
+    load_streamlit_app, monkeypatch, cancel_requested,
+):
+    """A failed/cancelled job must not publish metadata from a replaced store."""
+    app, display = load_streamlit_app
+    app._initialize_session()
+    display.rerun = lambda: None
+    key = app.chroma_configuration()
+    validation_calls = []
+    failure = app.ChromaAccessError("changed")
+
+    def validate():
+        validation_calls.append(True)
+        raise failure
+
+    selection = SimpleNamespace(validate=validate)
+    display.session_state.chroma_selection = selection
+    display.session_state.chroma_selection_key = key
+    display.session_state.current_sources = [{"document": "previous store"}]
+
+    metadata = [{"file_name": "replaced.txt", "document": "stale evidence"}]
+    job = app.GenerationJob("Question", "ollama")
+    job.selection = selection
+    job.selection_key = key
+    job.outcome = (
+        SimpleNamespace(metadata=metadata),
+        app.AnswerResult(app.AnswerStatus.PROVIDER_FAILED, provider="ollama"),
+    )
+    if cancel_requested:
+        job.cancel_event.set()
+    display.session_state.generation_job = job
+
+    published = []
+    monkeypatch.setattr(app, "_publish_answer", lambda *args: published.append(args))
+    app._generation_observer_impl()
+
+    assert validation_calls == [True]
+    assert published == []
+    assert display.session_state.current_sources == []
+    assert display.session_state.current_citations == []
+
+
+@pytest.mark.parametrize("cancel_requested", [False, True])
+def test_nonaccepted_answer_preserves_sources_for_valid_selection(
+    load_streamlit_app, cancel_requested,
+):
+    """Provider failure/cancellation may retain evidence that still validates."""
+    app, display = load_streamlit_app
+    app._initialize_session()
+    display.rerun = lambda: None
+    key = app.chroma_configuration()
+    validation_calls = []
+    selection = SimpleNamespace(
+        validate=lambda: validation_calls.append(True),
+    )
+    display.session_state.chroma_selection = selection
+    display.session_state.chroma_selection_key = key
+    metadata = [{"file_name": "current.txt", "document": "current evidence"}]
+
+    job = app.GenerationJob("Question", "ollama")
+    job.selection = selection
+    job.selection_key = key
+    job.outcome = (
+        SimpleNamespace(metadata=metadata),
+        app.AnswerResult(app.AnswerStatus.PROVIDER_FAILED, provider="ollama"),
+    )
+    if cancel_requested:
+        job.cancel_event.set()
+    display.session_state.generation_job = job
+
+    app._generation_observer_impl()
+
+    assert validation_calls == [True]
+    assert display.session_state.current_sources == metadata
+    assert display.session_state.generation_job is None

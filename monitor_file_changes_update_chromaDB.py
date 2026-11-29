@@ -10,7 +10,7 @@ import ollama
 import json
 
 from chroma_hybrid_retrieval import (
-    canonical_store_path, open_writer_collection, persistent_selection, watcher_chunks,
+    ChromaAccessError, canonical_store_path, open_writer_collection, persistent_selection, watcher_chunks,
 )
 from rag_config import get_optional_path, get_path
 from embedding_contract import DEFAULT_EMBEDDING_MODEL
@@ -199,6 +199,12 @@ class FileChangeHandler(FileSystemEventHandler):
                 }
                 self._update_vault_json(new_entry)
 
+        except ChromaAccessError as error:
+            if self._writer_collection is not None and error.code in {"changed", "missing_store"}:
+                logging.error("The watcher destination changed or is missing. Restore the original Chroma store "
+                              "and retry, or restart the watcher to select the intended store.")
+            else:
+                logging.error("Chroma watcher could not process the file. %s", error)
         except Exception as e:
             logging.error(f"Error processing file {file_path}: {e}")
 

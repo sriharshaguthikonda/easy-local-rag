@@ -240,7 +240,7 @@ def get_relevant_context_hybrid(
     try:
         selected = _ensure_collection()
         if isinstance(selected, ChromaSelection):
-            selected.validate()
+            selected.validate_for_retrieval(model)
         if rewrite:
             if router is None:
                 rewritten_input, synonym_dict = rewrite_input_and_generate_synonyms(

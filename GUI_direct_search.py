@@ -135,8 +135,8 @@ class DirectSearchSubprocessWorker(QThread):
             rewritten, synonyms = self.query, {}
             if self.mode == "hybrid":
                 validate_existing_collection(
-                    self.chroma_path, self.collection_name, expected_id=self.collection_id,
-                    expected_file_identity=self.chroma_file_identity,
+                    self.chroma_path, self.collection_name, embedding_model=self.embed_model,
+                    expected_id=self.collection_id, expected_file_identity=self.chroma_file_identity,
                 )
                 rewritten, synonyms = rewrite_input_and_generate_synonyms(
                     self.rewrite_settings, self.query, on_result=self._report_rewrite_model,
@@ -385,7 +385,7 @@ class DirectSearchMixin:
 
     def _on_direct_worker_error(self, message):
         if self._direct_request_is_current():
-            self.on_error(message)
+            self.statusBar.showMessage(f"Search failed. {message}", 8000)
 
     def _on_direct_rewrite_status(self, status):
         if not self._direct_request_is_current():

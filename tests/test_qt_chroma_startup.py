@@ -9,12 +9,19 @@ from types import SimpleNamespace
 import pytest
 
 PyQt5 = pytest.importorskip("PyQt5")
-from PyQt5.QtWidgets import QApplication, QComboBox, QLineEdit
+from PyQt5.QtCore import QObject, pyqtSlot
+from PyQt5.QtWidgets import QApplication, QComboBox, QLineEdit, QPushButton
 
 import chromadb
 import GUI_chromadb
 import GUI_context
+import GUI_direct_search
+import GUI_settings
+from GUI_chat import ChatFunctionalityMixin
 from GUI_chromadb import ChromaAccessError, ChromaDBMixin
+from GUI_workers import ChatWorker
+from chroma_hybrid_retrieval import ChromaSelection
+from generation_models import GenerationError
 
 
 @pytest.fixture(scope="session")
@@ -28,6 +35,81 @@ class _StatusBar:
 
     def showMessage(self, message, timeout=None):
         self.messages.append(str(message))
+
+
+class _Button:
+    def __init__(self):
+        self.enabled = True
+
+    def setEnabled(self, enabled):
+        self.enabled = bool(enabled)
+
+
+class _DirectErrorWindow(QObject, GUI_direct_search.DirectSearchMixin, ChatFunctionalityMixin):
+    def __init__(self, worker):
+        super().__init__()
+        self._direct_worker = worker
+        self._direct_request_scope = ("synthetic",)
+        self.statusBar = _StatusBar()
+        self.send_btn = _Button()
+        self.search_only_btn = _Button()
+        self.stop_btn = _Button()
+        self.messages = []
+        self.stages = []
+
+    def _direct_scope(self):
+        return self._direct_request_scope
+
+    def set_progress_stage(self, stage):
+        self.stages.append(stage)
+
+    def append_message(self, sender, message, color, start_only=False):
+        self.messages.append((sender, message))
+
+    @pyqtSlot(bool)
+    def report_button_error(self, _checked=False):
+        self.on_error("The selected store is unavailable; retry after reconnecting.")
+
+
+class _ChatFailureWindow(QObject, ChatFunctionalityMixin):
+    def __init__(self, selection, worker):
+        super().__init__()
+        self.collection = selection
+        self.chat_worker = worker
+        self._chat_request_worker = worker
+        self._chat_request_epoch = 0
+        self._chroma_selection_epoch = 0
+        self.context_sources = [{"document": "evidence from the old store"}]
+        self.chat_display = SimpleNamespace(append=lambda _text: None)
+        self.statusBar = _StatusBar()
+        self.send_btn = _Button()
+        self.search_only_btn = _Button()
+        self.stop_btn = _Button()
+        self.messages = []
+        self.stages = []
+
+    def set_progress_stage(self, stage):
+        self.stages.append(stage)
+
+    def append_message(self, sender, message, color, start_only=False):
+        self.messages.append((sender, message))
+
+    def _clear_chroma_selection(self, *_args):
+        self.collection = None
+        self.context_sources = []
+        self._chroma_selection_epoch += 1
+
+
+def _direct_worker():
+    return GUI_direct_search.DirectSearchSubprocessWorker(
+        query="question",
+        chroma_path="C:/synthetic/chroma",
+        collection_name="requested",
+        embed_model="mxbai-embed-large",
+        rewrite_model="saved-model",
+        n_results=1,
+        include=[],
+    )
 
 
 class _Window(ChromaDBMixin):
@@ -183,8 +265,9 @@ def test_context_request_carries_both_collection_and_file_identity(monkeypatch):
         captured["request"] = kwargs["input"]
         return SimpleNamespace(returncode=0, stdout='{"success": true, "results": []}', stderr="")
 
-    def validate(path, name, *, expected_id, expected_file_identity):
+    def validate(path, name, *, expected_id, expected_file_identity, embedding_model=None):
         captured["selection"] = (path, name, expected_id, expected_file_identity)
+        captured["embedding_model"] = embedding_model
 
     monkeypatch.setattr(GUI_context, "validate_existing_collection", validate)
     monkeypatch.setattr(GUI_context.subprocess, "run", fake_run)
@@ -206,6 +289,7 @@ def test_context_request_carries_both_collection_and_file_identity(monkeypatch):
     import json
     request = json.loads(captured["request"])
     assert captured["selection"] == ("C:/synthetic/chroma", "requested", "collection-uuid", [17, 23])
+    assert captured["embedding_model"] == "mxbai-embed-large"
     assert request["collection_id"] == "collection-uuid"
     assert request["chroma_file_identity"] == [17, 23]
 
@@ -246,3 +330,111 @@ def test_old_generation_is_discarded_when_selection_changes(monkeypatch):
     assert window.collection is None
     assert messages == [str(failure)]
     assert not hasattr(window, "_last_answer_result")
+
+
+def test_direct_search_error_signal_is_visible_and_actionable(monkeypatch, qapp):
+    worker = _direct_worker()
+    window = _DirectErrorWindow(worker)
+
+    def fail_validation(*_args, **_kwargs):
+        raise ChromaAccessError("unavailable_store")
+
+    monkeypatch.setattr(GUI_direct_search, "validate_existing_collection", fail_validation)
+    worker.error_occurred.connect(window._on_direct_worker_error)
+
+    worker.start()
+    assert worker.wait(2000)
+    qapp.processEvents()
+
+    assert any("search failed" in status.lower() for status in window.statusBar.messages)
+    assert any("retry" in status.lower() or "access" in status.lower() for status in window.statusBar.messages)
+
+
+def test_synchronous_button_error_is_not_filtered_as_stale_worker_signal(qapp):
+    worker = _direct_worker()
+    window = _DirectErrorWindow(worker)
+    button = QPushButton()
+    button.clicked.connect(window.report_button_error)
+
+    button.click()
+    qapp.processEvents()
+
+    assert len(window.messages) == 1
+    assert window.messages[0][0] == "System"
+    assert "retry" in window.messages[0][1].lower()
+    assert window.stages == ["error"]
+
+
+@pytest.mark.parametrize("cancel_requested", [False, True])
+def test_chat_worker_nonaccepted_result_revalidates_selection(
+    monkeypatch, qapp, cancel_requested,
+):
+    selection = ChromaSelection(
+        "synthetic", "chosen", "collection-id", "default_tenant", "default_database", (1, 1),
+    )
+    failure = ChromaAccessError("changed")
+    validation_calls = []
+
+    def validate(current):
+        validation_calls.append(current)
+        raise failure
+
+    monkeypatch.setattr(ChromaSelection, "validate", validate)
+    settings = GUI_settings.DEFAULT_SETTINGS.copy()
+    settings.update({"generation_provider": "ollama", "ollama_model": "local-model"})
+
+    class FailingRouter:
+        def generate(self, **_kwargs):
+            raise GenerationError("provider_error", "synthetic provider failure")
+
+    worker = ChatWorker(
+        "question", settings,
+        [{"id": "doc-1", "meta": {"file_name": "doc.txt"}, "document": "evidence"}],
+        [], router=FailingRouter(),
+    )
+    window = _ChatFailureWindow(selection, worker)
+    worker.generation_result.connect(window.on_generation_result)
+    worker.response_complete.connect(window.on_response_complete)
+    worker.error_occurred.connect(window.on_error)
+    worker.status_update.connect(window.on_status_update)
+    if cancel_requested:
+        assert worker.request_cancel()
+
+    worker.run()
+
+    assert validation_calls == [selection]
+    assert window.collection is None
+    assert window.context_sources == []
+
+
+def test_chat_worker_nonaccepted_result_preserves_valid_selection(monkeypatch, qapp):
+    selection = ChromaSelection(
+        "synthetic", "chosen", "collection-id", "default_tenant", "default_database", (1, 1),
+    )
+    validation_calls = []
+    monkeypatch.setattr(
+        ChromaSelection, "validate", lambda current: validation_calls.append(current),
+    )
+    settings = GUI_settings.DEFAULT_SETTINGS.copy()
+    settings.update({"generation_provider": "ollama", "ollama_model": "local-model"})
+
+    class FailingRouter:
+        def generate(self, **_kwargs):
+            raise GenerationError("provider_error", "synthetic provider failure")
+
+    worker = ChatWorker(
+        "question", settings,
+        [{"id": "doc-1", "meta": {"file_name": "doc.txt"}, "document": "evidence"}],
+        [], router=FailingRouter(),
+    )
+    window = _ChatFailureWindow(selection, worker)
+    worker.generation_result.connect(window.on_generation_result)
+    worker.response_complete.connect(window.on_response_complete)
+    worker.error_occurred.connect(window.on_error)
+    worker.status_update.connect(window.on_status_update)
+
+    worker.run()
+
+    assert validation_calls == [selection]
+    assert window.collection is selection
+    assert window.context_sources == [{"document": "evidence from the old store"}]

@@ -76,7 +76,7 @@ def get_relevant_context_hybrid(settings, user_input):
     # is a capability and must still refer to the same store and collection.
     validate_existing_collection(
         settings["chromadb_path"], settings["collection_name"],
-        expected_id=settings.get("collection_id"),
+        embedding_model=settings["embedding_model"], expected_id=settings.get("collection_id"),
         expected_file_identity=settings.get("chroma_file_identity"),
     )
     rewritten, synonyms = rewrite_input_and_generate_synonyms(settings, user_input)
