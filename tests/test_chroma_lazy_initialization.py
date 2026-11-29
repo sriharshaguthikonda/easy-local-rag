@@ -1,0 +1,125 @@
+from pathlib import Path
+import os
+import subprocess
+import sys
+from textwrap import dedent
+
+import pytest
+
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def run_synthetic(tmp_path, body, *options):
+    prelude = '''
+    from pathlib import Path
+    import os
+    import socket
+    import sqlite3
+    import sys
+
+    import chromadb
+    from chromadb.config import Settings
+    import chroma_hybrid_retrieval as hybrid
+    from offline_search import open_local_collection, search_documents
+
+    def deny_network(*args, **kwargs):
+        raise AssertionError("Synthetic Chroma startup attempted network access")
+
+    socket.socket.connect = deny_network
+    socket.socket.connect_ex = deny_network
+    socket.getaddrinfo = deny_network
+    root = Path(sys.argv[1])
+    mode = sys.argv[2] if len(sys.argv) > 2 else None
+    '''
+    result = subprocess.run(
+        [sys.executable, "-B", "-c", dedent(prelude) + dedent(body), str(tmp_path), *options],
+        cwd=ROOT, capture_output=True, text=True, timeout=90,
+        env={**os.environ, "ANONYMIZED_TELEMETRY": "FALSE"},
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
+@pytest.mark.parametrize("mode", ["absent", "empty-directory", "empty-sqlite", "foreign", "damaged"])
+def test_refuses_uninitialized_or_unrecognized_store_without_mutation(tmp_path, mode):
+    run_synthetic(tmp_path, '''
+        path = root / "synthetic"
+        database = path / "chroma.sqlite3"
+        if mode != "absent":
+            path.mkdir()
+        if mode == "empty-sqlite":
+            database.touch()
+        if mode == "foreign":
+            with sqlite3.connect(database) as db:
+                db.execute("CREATE TABLE sample (payload TEXT)")
+        if mode == "damaged":
+            database.write_bytes(b"unrecognized contents")
+        contents = database.read_bytes() if database.exists() else None
+        files = sorted(path.iterdir()) if path.exists() else None
+        try:
+            open_local_collection(path, "synthetic_fixture")
+        except Exception as exc:
+            assert isinstance(exc, hybrid.ChromaAccessError), type(exc)
+            expected = "missing_store" if mode in {"absent", "empty-directory"} else "corrupt"
+            assert exc.code == expected, (exc.code, expected)
+        else:
+            raise AssertionError("Unexpected successful connection")
+        assert (sorted(path.iterdir()) if path.exists() else None) == files
+        assert (database.read_bytes() if database.exists() else None) == contents
+        ''', mode)
+
+
+def test_existing_store_lookup_is_exact_recoverable_and_preserves_data(tmp_path):
+    run_synthetic(tmp_path, '''
+        path = root / "synthetic"
+        name = "synthetic_fixture"
+        first = chromadb.PersistentClient(path=str(path), settings=Settings(anonymized_telemetry=False))
+        source = first.create_collection(name, embedding_function=None, metadata={"embedding_model": "fixture"})
+        source.add(ids=["doc"], embeddings=[[1, 0]], documents=["Synthetically scoped evidence."])
+        identity = str(source.id)
+        try:
+            open_local_collection(path, "missing_fixture")
+        except Exception as exc:
+            assert isinstance(exc, hybrid.ChromaAccessError) and exc.code == "missing_collection", type(exc)
+        else:
+            raise AssertionError("Missing name unexpectedly returned a collection")
+        assert hybrid.list_existing_collections(path) == [name]
+        selected = open_local_collection(path, name)
+        assert isinstance(selected, hybrid.ChromaSelection) and selected.id == identity
+        assert selected.count() == 1
+        assert selected.get(limit=1, include=["documents"])["ids"] == ["doc"]
+        results = search_documents(selected, "scoped")
+        assert [(row["id"], row["collection_id"]) for row in results] == [("doc", identity)]
+        assert source.metadata == {"embedding_model": "fixture"}
+        assert source.get(include=["documents"])["documents"] == ["Synthetically scoped evidence."]
+        first.delete_collection(name)
+        destination = first.create_collection(name, embedding_function=None)
+        assert str(destination.id) != identity
+        try:
+            selected.count()
+        except hybrid.ChromaAccessError as exc:
+            assert exc.code == "changed"
+        else:
+            raise AssertionError("Stale selection was rebound")
+        assert open_local_collection(path, name).count() == 0
+        ''')
+
+
+def test_reader_refuses_altered_migration_catalog_before_native_open(tmp_path):
+    run_synthetic(tmp_path, '''
+        path = root / "synthetic"
+        client = chromadb.PersistentClient(path=str(path), settings=Settings(anonymized_telemetry=False))
+        client.create_collection("synthetic_fixture", embedding_function=None)
+        database = path / "chroma.sqlite3"
+        with sqlite3.connect(database) as db:
+            db.execute("UPDATE migrations SET hash = ?", ("altered",))
+            db.commit()
+        before = database.read_bytes()
+        try:
+            open_local_collection(path, "synthetic_fixture")
+        except Exception as exc:
+            assert isinstance(exc, hybrid.ChromaAccessError) and exc.code == "incompatible", type(exc)
+        else:
+            raise AssertionError("Unexpected success with an incompatible migration catalog")
+        assert database.read_bytes() == before
+        ''')
