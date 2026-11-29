@@ -4,6 +4,7 @@ Tests cover: settings, chat mixin, chromadb mixin, direct search, model loading,
 """
 
 import json
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -625,30 +626,29 @@ class TestChatFunctionalityMixin:
 class TestChromaDBMixin:
     """Tests for ChromaDBMixin."""
     
-    def test_refresh_collections_populates_combo(self):
+    def test_refresh_collections_populates_combo(self, monkeypatch):
         """Verify refresh_collections populates collection combo."""
         window = MockChromaDBWindow()
-        window.chromadb_client = DummyChromaClient()
-        
+        monkeypatch.setattr("GUI_chromadb.list_existing_collections", lambda _path: ["collection1", "collection2"])
         window.refresh_collections()
         
         assert window.collection_combo.count() == 2
         assert "collection1" in window.collection_combo._items
         assert "collection2" in window.collection_combo._items
     
-    def test_refresh_collections_without_client(self):
+    def test_refresh_collections_without_client(self, monkeypatch):
         """Verify refresh_collections handles missing client gracefully."""
         window = MockChromaDBWindow()
-        window.chromadb_client = None
-        
+        monkeypatch.setattr("GUI_chromadb.list_existing_collections", lambda _path: [])
+
         # Should not raise
         window.refresh_collections()
     
-    def test_refresh_collections_selects_preferred(self):
+    def test_refresh_collections_selects_preferred(self, monkeypatch):
         """Verify refresh_collections selects preferred collection."""
         window = MockChromaDBWindow()
-        window.chromadb_client = DummyChromaClient()
-        window.settings["collection_name"] = "collection2"
+        monkeypatch.setattr("GUI_chromadb.list_existing_collections", lambda _path: ["collection1", "collection2"])
+        window.collection_combo.setCurrentText("collection2")
         
         window.refresh_collections()
         
@@ -678,20 +678,18 @@ class TestChromaDBMixin:
         
         assert "No collection connected" in window.stats_display._text
     
-    @patch("GUI_chromadb.chromadb.PersistentClient")
-    def test_connect_chromadb_creates_client(self, mock_client_class, monkeypatch):
-        """Verify the GUI connection is safe to reuse for offline search."""
-        monkeypatch.setenv("ANONYMIZED_TELEMETRY", "True")
-        mock_client = DummyChromaClient()
-        mock_client_class.return_value = mock_client
-        
+    def test_connect_keeps_a_descriptor_without_a_native_client(self, monkeypatch):
         window = MockChromaDBWindow()
         window.settings["chromadb_path"] = "/test/path"
-        
+        name = window.collection_combo.currentText()
+        selection = SimpleNamespace(name=name, id="synthetic", file_identity=(1, 2), count=lambda: 1)
+        monkeypatch.setattr("GUI_chromadb.list_existing_collections", lambda _path: [name])
+        monkeypatch.setattr("GUI_chromadb.open_existing_collection", lambda _path, _name: selection)
+
         window.connect_chromadb(show_errors=False)
-        
-        assert window.chromadb_client is mock_client
-        assert mock_client_class.call_args.kwargs["settings"].anonymized_telemetry is False
+
+        assert window.collection is selection
+        assert window.chromadb_client is None
 
 
 # =============================================================================

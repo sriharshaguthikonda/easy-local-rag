@@ -1,13 +1,16 @@
 """Independent lexical and vector reads of a consistent Chroma collection."""
 
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
+from dataclasses import dataclass
 import hashlib
+from importlib.resources import files
 import json
 import math
 import os
 from pathlib import Path
 import re
 import sqlite3
+import stat
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
@@ -28,9 +31,58 @@ CAPTURE_SECONDS = 90
 LOCK_SECONDS = 15
 CAPTURE_PROCESS_TIMEOUT = CAPTURE_SECONDS + 2 * LOCK_SECONDS + 10
 
+# Chroma 1.5.9 embeds these SQL files only in its Rust bindings. The digests
+# are from the matching release sources, verified against its native catalog.
+RUST_159_MIGRATIONS = {
+    ("metadb", 6): "352340cb5ffe1d2e2a44b3d6d2651128933f8f16479c7220692b52a19c9ad985",
+    ("sysdb", 10): "38b8b08790d290caff0043129e71e983cb15c4cb0980773d8bb39d5855c1d5d6",
+}
+LOCAL_CHROMA_APIS = {"chromadb.api.rust.RustBindingsAPI", "chromadb.api.segment.SegmentAPI"}
+
 
 class RetrievalError(RuntimeError):
     """A complete retrieval could not be produced."""
+
+
+class ChromaAccessError(RetrievalError):
+    """A local store operation failed with a safe, actionable diagnostic."""
+
+    MESSAGES = {
+        "missing_store": "Choose an existing Chroma directory or ingest documents to initialize a store, then retry.",
+        "empty_collection": "The selected Chroma collection is empty. Ingest documents into it, then retry.",
+        "missing_collection": "The selected Chroma collection is missing. Choose an existing collection or ingest documents into the intended collection, then retry.",
+        "corrupt": "The selected directory does not contain a readable Chroma database. Choose a known-good store or restore a backup before retrying.",
+        "incompatible": "The Chroma store schema differs from this installation. Use the Chroma version that initialized it, then retry.",
+        "unavailable_store": "Chroma could not access the selected store. Check the local Chroma installation and store settings, then retry.",
+        "permission": "Chroma cannot access the selected store. Check directory and database permissions, then retry.",
+        "busy": "Timed out accessing the Chroma store. Let the other operation finish, then retry.",
+        "changed": "The selected Chroma store or collection changed. Reconnect to the intended collection and retry.",
+    }
+
+    def __init__(self, code):
+        self.code = code
+        super().__init__(self.MESSAGES[code])
+
+
+@dataclass(frozen=True)
+class ChromaSelection:
+    """Identity of a local collection without an in-process native handle."""
+
+    path: str
+    name: str
+    id: str
+    tenant: str
+    database: str
+    file_identity: tuple[int, int]
+
+    def count(self):
+        return _run_operation("count", persistent_selection(self))
+
+    def get(self, *, limit, include):
+        return _run_operation("get", persistent_selection(self), limit=limit, include=include)
+
+    def validate(self):
+        _run_operation("validate", persistent_selection(self))
 
 
 def canonical_store_path(path):
@@ -69,13 +121,22 @@ def store_lock(path):
                 break
             except OSError as error:
                 if time.monotonic() >= deadline:
-                    raise RetrievalError("Timed out waiting for Chroma ingestion or retrieval.") from error
+                    raise ChromaAccessError("busy") from error
                 time.sleep(0.05)
         yield
 
 
 def persistent_selection(collection):
     """Return the connection coordinates for a managed native collection."""
+    if isinstance(collection, ChromaSelection):
+        return {
+            "path": collection.path,
+            "name": collection.name,
+            "tenant": collection.tenant,
+            "database": collection.database,
+            "expected_id": collection.id,
+            "expected_file_identity": collection.file_identity,
+        }
     if not isinstance(collection, Collection):
         return None
     client = collection._client
@@ -90,30 +151,265 @@ def persistent_selection(collection):
         "tenant": tenant,
         "database": database,
         "expected_id": str(collection.id),
+        "expected_file_identity": _database_identity(
+            Path(settings.persist_directory).resolve() / "chroma.sqlite3",
+        ),
     }
 
 
-def open_client(path, *, tenant=None, database=None):
+def open_client(path, *, tenant=None, database=None, create_store=False):
+    """Open a guarded writer while its caller holds the store lock."""
     import chromadb
-    from chromadb.config import DEFAULT_DATABASE, DEFAULT_TENANT, Settings
+    from chromadb.config import DEFAULT_DATABASE, DEFAULT_TENANT
+    from chromadb.errors import ChromaError
 
-    return chromadb.PersistentClient(
-        path=path, settings=Settings(anonymized_telemetry=False),
-        tenant=tenant or DEFAULT_TENANT, database=database or DEFAULT_DATABASE,
+    selection = _read_selection(path) | {"tenant": tenant, "database": database}
+    try:
+        return _open_reader_client(selection)[0]
+    except ChromaAccessError as error:
+        if error.code != "missing_store" or not create_store:
+            raise
+    directory = Path(selection["path"])
+    try:
+        if directory.exists() and (not directory.is_dir() or any(directory.iterdir())):
+            raise ChromaAccessError("corrupt")
+        return chromadb.PersistentClient(
+            path=selection["path"], settings=_local_settings(migrations="apply"),
+            tenant=tenant or DEFAULT_TENANT, database=database or DEFAULT_DATABASE,
+        )
+    except PermissionError as error:
+        raise ChromaAccessError("permission") from error
+    except (ChromaError, OSError, ValueError) as error:
+        raise ChromaAccessError("unavailable_store") from error
+
+
+def _read_selection(path, name=None, expected_id=None, expected_file_identity=None):
+    if isinstance(path, str) and not path.strip():
+        raise ChromaAccessError("missing_store")
+    try:
+        resolved = canonical_store_path(path)
+    except PermissionError as error:
+        raise ChromaAccessError("permission") from error
+    except (OSError, RuntimeError, TypeError, ValueError) as error:
+        raise ChromaAccessError("unavailable_store") from error
+    return {
+        "path": resolved, "name": name, "expected_id": expected_id,
+        "expected_file_identity": expected_file_identity,
+    }
+
+
+def open_existing_collection(path, name):
+    """Open the exact existing collection without initializing or migrating a store."""
+    selection = _read_selection(path, name)
+    result = _run_operation("describe", selection)
+    return _selection_descriptor(selection, result)
+
+
+def open_writer_collection(path, name, embedding_model):
+    """Initialize or select a writer in a fresh process under the store lock."""
+    selection = _read_selection(path, name)
+    result = _run_operation("open_writer", selection, embedding_model=embedding_model)
+    return _selection_descriptor(selection, result)
+
+
+def _selection_descriptor(selection, result):
+    return ChromaSelection(
+        path=selection["path"], name=selection["name"], id=result["id"], tenant=result["tenant"],
+        database=result["database"], file_identity=tuple(result["file_identity"]),
     )
 
 
+def list_existing_collections(path):
+    """List names in an existing local store without opening any native handle here."""
+    return _run_operation("list", _read_selection(path))
+
+
+def validate_existing_collection(path, name, *, expected_id=None, expected_file_identity=None):
+    """Check an existing collection before a caller sends a query to a provider."""
+    return _run_operation("validate", _read_selection(path, name, expected_id, expected_file_identity))
+
+
+def _database_identity(database):
+    try:
+        info = database.stat()
+    except (FileNotFoundError, NotADirectoryError) as error:
+        raise ChromaAccessError("missing_store") from error
+    except PermissionError as error:
+        raise ChromaAccessError("permission") from error
+    except (OSError, ValueError) as error:
+        raise ChromaAccessError("unavailable_store") from error
+    if not stat.S_ISREG(info.st_mode):
+        raise ChromaAccessError("corrupt")
+    return info.st_dev, info.st_ino
+
+
+def _local_settings(*, migrations):
+    from chromadb.config import Settings
+
+    settings = Settings(
+        migrations=migrations, anonymized_telemetry=False,
+        allow_reset=False, chroma_otel_granularity="none",
+    )
+    if settings.chroma_api_impl not in LOCAL_CHROMA_APIS:
+        raise ChromaAccessError("unavailable_store")
+    return settings
+
+
+def _validate_schema(database, settings):
+    from chromadb import __version__
+    from chromadb.db.migrations import find_migrations
+
+    migrations = files("chromadb.migrations")
+    hash_algorithm = settings.migrations_hash_algorithm
+    expected = {
+        (entry["dir"], entry["version"]): (entry["hash"], entry["sql"])
+        for directory in ("embeddings_queue", "metadb", "sysdb")
+        for entry in find_migrations(migrations / directory, "sqlite", hash_algorithm)
+    }
+    native_only = (
+        RUST_159_MIGRATIONS
+        if __version__ == "1.5.9" and settings.chroma_api_impl == "chromadb.api.rust.RustBindingsAPI"
+        else {}
+    )
+    try:
+        with closing(sqlite3.connect(f"{database.as_uri()}?mode=ro", uri=True, timeout=1)) as connection:
+            if hasattr(connection, "setlimit"):
+                connection.setlimit(sqlite3.SQLITE_LIMIT_LENGTH, 1024 * 1024)
+            catalog = connection.execute(
+                "SELECT dir, version, hash, sql FROM migrations LIMIT ?",
+                (len(expected.keys() | native_only.keys()) + 1,),
+            ).fetchall()
+    except sqlite3.DatabaseError as error:
+        sqlite_code = getattr(error, "sqlite_errorcode", 0) & 0xff
+        if sqlite_code in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
+            code = "busy"
+        elif sqlite_code in (sqlite3.SQLITE_CANTOPEN, sqlite3.SQLITE_PERM, sqlite3.SQLITE_READONLY):
+            code = "permission"
+        elif sqlite_code == sqlite3.SQLITE_IOERR:
+            code = "unavailable_store"
+        else:
+            code = "corrupt"
+        raise ChromaAccessError(code) from error
+    known = expected.keys() | native_only.keys()
+    found = {(directory, version) for directory, version, _, _ in catalog}
+    if not expected or found != known or len(catalog) != len(known):
+        raise ChromaAccessError("incompatible")
+    for directory, version, digest, sql in catalog:
+        key = directory, version
+        if key in expected:
+            valid = (digest, sql) == expected[key]
+        else:
+            valid = (
+                isinstance(sql, str)
+                and hashlib.sha256(sql.encode()).hexdigest() == native_only[key]
+                and hashlib.new(hash_algorithm, sql.encode()).hexdigest() == digest
+            )
+        if not valid:
+            raise ChromaAccessError("incompatible")
+
+
+def _open_reader_client(selection):
+    import chromadb
+    from chromadb.config import DEFAULT_DATABASE, DEFAULT_TENANT
+    from chromadb.errors import ChromaError
+
+    database = Path(selection["path"]) / "chroma.sqlite3"
+    identity = _database_identity(database)
+    expected = selection.get("expected_file_identity")
+    if expected is not None and tuple(expected) != identity:
+        raise ChromaAccessError("changed")
+    try:
+        settings = _local_settings(migrations="validate")
+        _validate_schema(database, settings)
+        if _database_identity(database) != identity:
+            raise ChromaAccessError("changed")
+        client = chromadb.PersistentClient(
+            path=selection["path"], settings=settings,
+            tenant=selection.get("tenant") or DEFAULT_TENANT,
+            database=selection.get("database") or DEFAULT_DATABASE,
+        )
+        if _database_identity(database) != identity:
+            raise ChromaAccessError("changed")
+    except PermissionError as error:
+        raise ChromaAccessError("permission") from error
+    except (ChromaError, OSError, ValueError) as error:
+        raise ChromaAccessError("unavailable_store") from error
+    return client, identity
+
+
+def _reader_collection(selection):
+    from chromadb.errors import ChromaError, NotFoundError
+
+    client, identity = _open_reader_client(selection)
+    try:
+        collection = client.get_collection(selection["name"], embedding_function=None)
+    except NotFoundError as error:
+        code = "changed" if selection.get("expected_id") else "missing_collection"
+        raise ChromaAccessError(code) from error
+    except PermissionError as error:
+        raise ChromaAccessError("permission") from error
+    except (ChromaError, OSError, ValueError) as error:
+        raise ChromaAccessError("unavailable_store") from error
+    _check_selection(collection, selection.get("expected_id"), None)
+    return collection, identity
+
+
 def _open_selection(selection):
-    if not (Path(selection["path"]) / "chroma.sqlite3").is_file():
-        raise RetrievalError("The local Chroma database is missing.")
-    return open_client(
-        selection["path"], tenant=selection.get("tenant"), database=selection.get("database"),
-    ).get_collection(selection["name"], embedding_function=None)
+    return _reader_collection(selection)[0]
+
+
+def open_selected_writer(selection):
+    """Reopen the frozen destination while the writer owns the store lock."""
+    return _open_selection(selection)
+
+
+def _describe_collection(collection, identity):
+    return {
+        "id": str(collection.id), "tenant": collection.tenant,
+        "database": collection.database, "file_identity": identity,
+    }
+
+
+def _initialize_writer(selection, embedding_model):
+    from embedding_contract import open_collection_for_embedding_write
+
+    with store_lock(selection["path"]):
+        client = open_client(selection["path"], create_store=True)
+        identity = _database_identity(Path(selection["path"]) / "chroma.sqlite3")
+        collection = open_collection_for_embedding_write(client, selection["name"], embedding_model)
+        return _describe_collection(collection, identity)
+
+
+def _list_collections(selection):
+    from chromadb.errors import ChromaError
+
+    with store_lock(selection["path"]):
+        client, _ = _open_reader_client(selection)
+        try:
+            names = client.list_collections()
+        except (ChromaError, OSError, ValueError) as error:
+            raise ChromaAccessError("unavailable_store") from error
+        return sorted(item if isinstance(item, str) else item.name for item in names)
+
+
+def _read_collection(selection, action, **options):
+    from chromadb.errors import ChromaError
+
+    with store_lock(selection["path"]):
+        collection, identity = _reader_collection(selection)
+        if action == "describe":
+            return _describe_collection(collection, identity)
+        if action == "validate":
+            return None
+        try:
+            return collection.count() if action == "count" else collection.get(**options)
+        except (ChromaError, OSError, ValueError) as error:
+            raise ChromaAccessError("unavailable_store") from error
 
 
 def _check_selection(collection, expected_id, embedding_model):
     if expected_id is not None and str(collection.id) != expected_id:
-        raise RetrievalError("The selected Chroma collection changed during retrieval.")
+        raise ChromaAccessError("changed")
     return embedding_model is None or validate_embedding_compatibility(collection, embedding_model)
 
 
@@ -148,25 +444,37 @@ def _run_operation(operation, selection, **arguments):
             timeout=CAPTURE_PROCESS_TIMEOUT,
         )
     except subprocess.TimeoutExpired as error:
-        raise RetrievalError("The Chroma operation exceeded its time limit.") from error
+        raise ChromaAccessError("busy") from error
+    except OSError as error:
+        raise ChromaAccessError("unavailable_store") from error
     if child.returncode:
-        raise RetrievalError(f"The Chroma operation process exited with status {child.returncode}.")
+        raise ChromaAccessError("unavailable_store")
     try:
         response = json.loads(child.stdout)
     except ValueError as error:
-        raise RetrievalError("The Chroma operation returned an invalid response.") from error
-    if "error" in response:
-        error_type = EmbeddingContractError if response.get("contract") else RetrievalError
-        raise error_type(response["error"])
-    return response["result"]
+        raise ChromaAccessError("unavailable_store") from error
+    if isinstance(response, dict):
+        code = response.get("access_code")
+        if isinstance(code, str) and code in ChromaAccessError.MESSAGES:
+            raise ChromaAccessError(code)
+        message = response.get("error")
+        if isinstance(message, str):
+            error_type = EmbeddingContractError if response.get("contract") else RetrievalError
+            raise error_type(message)
+        if "result" in response:
+            return response["result"]
+    raise ChromaAccessError("unavailable_store")
 
 
-def search_path_in_worker(path, name, query, *, embedding_model=None, embed=None, expected_id=None, **options):
+def search_path_in_worker(
+    path, name, query, *, embedding_model=None, embed=None,
+    expected_id=None, expected_file_identity=None, **options,
+):
     """Search from a fresh operation process that has never opened the vector index."""
     vector_enabled = options.get("vector_weight", 0) > 0
     if vector_enabled and embedding_model is None:
         raise EmbeddingContractError("A valid embedding_model is required.")
-    selection = {"path": canonical_store_path(path), "name": name, "expected_id": expected_id}
+    selection = _read_selection(path, name, expected_id, expected_file_identity)
     collection_id = _inspect(selection, embedding_model)
     if collection_id is None:
         return []
@@ -175,10 +483,10 @@ def search_path_in_worker(path, name, query, *, embedding_model=None, embed=None
     return _capture_selection(selection, embedding_model, {"query": query, **options})
 
 
-def self_test_query(path, name, embedding_model, expected_id, embed, top_k, include):
+def self_test_query(path, name, embedding_model, expected_id, embed, top_k, include, *, expected_file_identity=None):
     if embedding_model is None:
         raise EmbeddingContractError("A valid embedding_model is required.")
-    selection = {"path": canonical_store_path(path), "name": name, "expected_id": expected_id}
+    selection = _read_selection(path, name, expected_id, expected_file_identity)
     collection_id = _inspect(selection, embedding_model)
     if collection_id is None:
         empty = dict.fromkeys(["documents", "metadatas", "distances", "embeddings", "uris", "data"])
@@ -209,9 +517,12 @@ def search_collection(collection, query, *, embedding_model=None, embed=None, **
     return capture(collection, query, **options)
 
 
-def search_store(path, name, query, *, embedding_model=None, embed=None, expected_id=None, **options):
+def search_store(
+    path, name, query, *, embedding_model=None, embed=None,
+    expected_id=None, expected_file_identity=None, **options,
+):
     """Read a persisted collection from a long-lived caller without opening a native index there."""
-    selection = {"path": canonical_store_path(path), "name": name, "expected_id": expected_id}
+    selection = _read_selection(path, name, expected_id, expected_file_identity)
     return _search_persistent(selection, query, embedding_model, embed, options)
 
 
@@ -571,7 +882,6 @@ def _missing_ids(collection, keys):
 def _watcher_write(selection, embedding_model, ids, values=None):
     with store_lock(selection["path"]):
         collection = _open_selection(selection)
-        _check_selection(collection, selection["expected_id"], None)
         validate_embedding_compatibility(collection, embedding_model, for_write=True)
         missing = _missing_ids(collection, ids)
         if values is not None and missing:
@@ -594,11 +904,24 @@ def _main():
     request = json.load(sys.stdin)
     operation = request.pop("operation")
     selection = request.pop("selection")
-    operations = {"inspect": _inspect, "capture": _capture_selection, "watcher_write": _watcher_write}
+    operations = {
+        "inspect": _inspect, "capture": _capture_selection, "watcher_write": _watcher_write,
+        "list": _list_collections, "open_writer": _initialize_writer,
+    }
     try:
-        response = {"result": operations[operation](selection, **request)}
-    except Exception as error:
+        if operation in {"describe", "validate", "count", "get"}:
+            result = _read_collection(selection, operation, **request)
+        else:
+            result = operations[operation](selection, **request)
+        response = {"result": result}
+    except ChromaAccessError as error:
+        response = {"access_code": error.code}
+    except (RetrievalError, EmbeddingContractError) as error:
         response = {"error": str(error), "contract": isinstance(error, EmbeddingContractError)}
+    except PermissionError:
+        response = {"access_code": "permission"}
+    except Exception:
+        response = {"access_code": "unavailable_store"}
     print(json.dumps(response, ensure_ascii=False))
 
 

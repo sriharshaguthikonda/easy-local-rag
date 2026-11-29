@@ -11,9 +11,10 @@ import pytest
 PyQt5 = pytest.importorskip("PyQt5")
 from PyQt5.QtWidgets import QApplication, QComboBox, QLineEdit
 
+import chromadb
 import GUI_chromadb
 import GUI_context
-from GUI_chromadb import ChromaDBMixin
+from GUI_chromadb import ChromaAccessError, ChromaDBMixin
 
 
 @pytest.fixture(scope="session")
@@ -56,18 +57,13 @@ class _Window(ChromaDBMixin):
         return False
 
 
-class _AccessError(RuntimeError):
-    def __init__(self, code):
-        super().__init__(code)
-        self.code = code
-
-
 def _selection(name="requested", identity=(17, 23)):
     return SimpleNamespace(
         name=name,
         id="collection-uuid",
         path="C:/synthetic/chroma",
         file_identity=identity,
+        count=lambda: 1,
     )
 
 
@@ -129,7 +125,7 @@ def test_requested_missing_collection_never_falls_back_to_another(monkeypatch, q
         lambda path, name: opened.append((path, name)) or _selection(name),
         raising=False,
     )
-    monkeypatch.setattr(GUI_chromadb.chromadb, "PersistentClient", _forbid_legacy_client)
+    monkeypatch.setattr(chromadb, "PersistentClient", _forbid_legacy_client)
 
     window.connect_chromadb(show_errors=False)
 
@@ -149,14 +145,14 @@ def test_failed_reconnect_clears_old_selection_and_results(monkeypatch, qapp):
 
     monkeypatch.setattr(GUI_chromadb, "list_existing_collections", lambda _path: calls.append("list") or [], raising=False)
     monkeypatch.setattr(GUI_chromadb, "open_existing_collection", lambda *_args: pytest.fail("must not open absent collection"), raising=False)
-    monkeypatch.setattr(GUI_chromadb.chromadb, "PersistentClient", _forbid_legacy_client)
+    monkeypatch.setattr(chromadb, "PersistentClient", _forbid_legacy_client)
 
     window.connect_chromadb(show_errors=False)
 
     assert calls == ["list"]
     assert window.collection is None
     assert window.invalidations >= 1
-    assert any("select" in message.lower() or "empty" in message.lower() for message in window.statusBar.messages)
+    assert any("no collections" in message.lower() and "ingestion" in message.lower() for message in window.statusBar.messages)
 
 
 @pytest.mark.parametrize(
@@ -168,8 +164,8 @@ def test_failed_reconnect_clears_old_selection_and_results(monkeypatch, qapp):
 )
 def test_store_errors_have_distinct_actionable_guidance(monkeypatch, qapp, code, required_words):
     window = _Window()
-    monkeypatch.setattr(GUI_chromadb, "list_existing_collections", lambda _path: (_ for _ in ()).throw(_AccessError(code)), raising=False)
-    monkeypatch.setattr(GUI_chromadb.chromadb, "PersistentClient", _forbid_legacy_client)
+    monkeypatch.setattr(GUI_chromadb, "list_existing_collections", lambda _path: (_ for _ in ()).throw(ChromaAccessError(code)), raising=False)
+    monkeypatch.setattr(chromadb, "PersistentClient", _forbid_legacy_client)
 
     window.connect_chromadb(show_errors=False)
 
@@ -187,6 +183,10 @@ def test_context_request_carries_both_collection_and_file_identity(monkeypatch):
         captured["request"] = kwargs["input"]
         return SimpleNamespace(returncode=0, stdout='{"success": true, "results": []}', stderr="")
 
+    def validate(path, name, *, expected_id, expected_file_identity):
+        captured["selection"] = (path, name, expected_id, expected_file_identity)
+
+    monkeypatch.setattr(GUI_context, "validate_existing_collection", validate)
     monkeypatch.setattr(GUI_context.subprocess, "run", fake_run)
     settings = {
         "chromadb_path": "C:/synthetic/chroma",
@@ -205,5 +205,44 @@ def test_context_request_carries_both_collection_and_file_identity(monkeypatch):
 
     import json
     request = json.loads(captured["request"])
+    assert captured["selection"] == ("C:/synthetic/chroma", "requested", "collection-uuid", [17, 23])
     assert request["collection_id"] == "collection-uuid"
     assert request["chroma_file_identity"] == [17, 23]
+
+
+def test_old_generation_is_discarded_when_selection_changes(monkeypatch):
+    from GUI_chat import ChatFunctionalityMixin
+    from chroma_hybrid_retrieval import ChromaSelection
+
+    selection = ChromaSelection(
+        "synthetic", "chosen", "fake-id", "default_tenant", "default_database", (1, 1),
+    )
+    failure = ChromaAccessError("changed")
+    def validate(_selection):
+        raise failure
+    monkeypatch.setattr(ChromaSelection, "validate", validate)
+    messages = []
+    worker = SimpleNamespace(request_cancel=lambda: None)
+    class Window(ChatFunctionalityMixin):
+        _chat_request_worker = worker
+        _chat_request_epoch = 1
+        _chroma_selection_epoch = 1
+        collection = selection
+        statusBar = _StatusBar()
+
+        def sender(self):
+            return worker
+
+        def on_error(self, message):
+            messages.append(message)
+
+        def _clear_chroma_selection(self):
+            self.collection = None
+            self._chroma_selection_epoch += 1
+
+    window = Window()
+    window.on_response_chunk("old private evidence")
+    window.on_generation_result(SimpleNamespace(accepted=True))
+    assert window.collection is None
+    assert messages == [str(failure)]
+    assert not hasattr(window, "_last_answer_result")

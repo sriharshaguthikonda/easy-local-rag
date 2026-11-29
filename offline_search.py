@@ -1,18 +1,20 @@
 import re
-from pathlib import Path
 
 
 def open_local_collection(path, name):
     """Open an existing local corpus without an embedding function."""
-    import chromadb
-    from chromadb.config import Settings
+    from chroma_hybrid_retrieval import open_existing_collection
 
-    if not (Path(path) / "chroma.sqlite3").is_file():
-        raise FileNotFoundError("The local Chroma database is missing.")
-    client = chromadb.PersistentClient(
-        path=str(path), settings=Settings(anonymized_telemetry=False)
-    )
-    return client.get_collection(name, embedding_function=None)
+    return open_existing_collection(path, name)
+
+
+def reader_error_message(error):
+    """Describe access failures without exposing paths or native worker errors."""
+    from chroma_hybrid_retrieval import ChromaAccessError
+
+    if not isinstance(error, ChromaAccessError):
+        error = ChromaAccessError("unavailable_store")
+    return f"{error.code}: {error}"
 
 
 def search_documents(collection, query, limit=5, *, where=None):

@@ -20,6 +20,8 @@ import threading
 import subprocess
 
 from pathlib import Path
+from chroma_hybrid_retrieval import ChromaAccessError, ChromaSelection
+from offline_search import reader_error_message
 from urllib.parse import urljoin
 
 
@@ -29,8 +31,6 @@ import os
 import time
 
 
-import chromadb
-from chromadb.config import DEFAULT_TENANT, DEFAULT_DATABASE, Settings
 
 import speech_recognition as sr
 
@@ -70,7 +70,7 @@ ollama_model = "phi-3"
 
 # ChromaDB client
 collection_name = "html_chunks_text_in_documents"
-CHROMADB_PATH = r"C:\Windows_software\easy-local-rag\chroma"
+CHROMADB_PATH = str(Path(__file__).resolve().parent / "chroma")
 
 
 
@@ -721,6 +721,11 @@ def get_relevant_context_hybrid(
 ):
     global keywords
     try:
+        selected = collection
+        if selected is None:
+            raise ChromaAccessError("missing_store")
+        if isinstance(selected, ChromaSelection):
+            selected.validate()
         if rewrite:
             if router is None:
                 rewritten_input, synonym_and_variant_dict = (
@@ -736,7 +741,7 @@ def get_relevant_context_hybrid(
         requested_model = model
         words = search_keywords(rewritten_input, synonym_and_variant_dict) if keyword_match else []
         results = search_collection(
-            collection, user_input, embedding_model=requested_model,
+            selected, user_input, embedding_model=requested_model,
             embed=lambda: ollama.embeddings(
                 model=requested_model, prompt=rewritten_input, keep_alive=-1,
             )["embedding"],
@@ -755,6 +760,8 @@ def get_relevant_context_hybrid(
         context = "\n\n".join(row["document"] for row in results)
         return (context, results) if include_sources else context
 
+    except ChromaAccessError:
+        raise
     except (EmbeddingContractError, RetrievalError) as error:
         raise RuntimeError(f"Retrieval failed: {error}") from error
     except Exception as error:
@@ -907,13 +914,9 @@ def build_parser():
 
 
 def _open_legacy_collection(path=CHROMADB_PATH, name=collection_name):
-    client = chromadb.PersistentClient(
-        path=path,
-        settings=Settings(anonymized_telemetry=False),
-        tenant=DEFAULT_TENANT,
-        database=DEFAULT_DATABASE,
-    )
-    return client.get_collection(name)
+    from chroma_hybrid_retrieval import open_existing_collection
+
+    return open_existing_collection(path, name)
 
 
 def _safe_error_code(error, default="generation_error"):
@@ -949,7 +952,7 @@ def _write_offline_results(local_collection, query, searcher, stdout):
         stdout.write(json.dumps(results, default=str) + "\n")
         return True
     except Exception as error:
-        stdout.write(f"Offline search failed: {_safe_error_code(error, 'offline_search_failed')}\n")
+        stdout.write(f"Offline search failed: {reader_error_message(error)}\n")
         return False
 
 def main(
@@ -974,7 +977,11 @@ def main(
             from offline_search import search_documents
 
             searcher = search_documents
-        local_collection = collection_opener(CHROMADB_PATH, collection_name)
+        try:
+            local_collection = collection_opener(CHROMADB_PATH, collection_name)
+        except ChromaAccessError as error:
+            stdout.write(f"Offline search failed: {reader_error_message(error)}\n")
+            return 1
         return 0 if _write_offline_results(
             local_collection, args.offline_search, searcher, stdout
         ) else 1
@@ -1004,7 +1011,11 @@ def main(
 
     if collection_opener is None:
         collection_opener = _open_legacy_collection
-    collection = collection_opener(CHROMADB_PATH, collection_name)
+    try:
+        collection = collection_opener(CHROMADB_PATH, collection_name)
+    except ChromaAccessError as error:
+        stdout.write(f"Local collection unavailable: {reader_error_message(error)}\n")
+        return 1
     conversation_history = []
     dont_read_tts = False
     just_query_file_search = False

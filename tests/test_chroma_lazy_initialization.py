@@ -123,3 +123,47 @@ def test_reader_refuses_altered_migration_catalog_before_native_open(tmp_path):
             raise AssertionError("Unexpected success with an incompatible migration catalog")
         assert database.read_bytes() == before
         ''')
+
+def test_worker_failure_recovers_and_cloned_database_does_not_inherit_selection(tmp_path):
+    run_synthetic(tmp_path, '''
+        import shutil
+        from unittest.mock import Mock, patch
+        from embedding_contract import DEFAULT_EMBEDDING_MODEL
+
+        path = root / "synthetic"
+        name = "synthetic_fixture"
+        selected = hybrid.open_writer_collection(path, name, DEFAULT_EMBEDDING_MODEL)
+        assert hybrid.open_writer_collection(path, name, DEFAULT_EMBEDDING_MODEL) == selected
+        hybrid.watcher_chunks(
+            hybrid.persistent_selection(selected), DEFAULT_EMBEDDING_MODEL,
+            ["row"], {"documents": ["Fixture evidence"], "embeddings": [[1, 0]]},
+        )
+
+        with patch.object(hybrid.subprocess, "run", Mock(return_value=Mock(returncode=1))):
+            try:
+                open_local_collection(path, name)
+            except hybrid.ChromaAccessError as error:
+                assert error.code == "unavailable_store"
+            else:
+                raise AssertionError("Worker failure was accepted")
+        assert open_local_collection(path, name).count() == 1
+
+        shutil.copytree(path, root / "clone")
+        path.rename(root / "original")
+        (root / "clone").rename(path)
+        replacement = open_local_collection(path, name)
+        assert replacement.id == selected.id
+        assert replacement.file_identity != selected.file_identity
+        for access in (
+            selected.count,
+            lambda: search_documents(selected, "fixture"),
+            lambda: hybrid.watcher_chunks(hybrid.persistent_selection(selected), DEFAULT_EMBEDDING_MODEL, ["new"]),
+        ):
+            try:
+                access()
+            except hybrid.ChromaAccessError as error:
+                assert error.code == "changed"
+            else:
+                raise AssertionError("The replacement inherited the prior selection")
+        assert replacement.get(limit=1, include=["documents"])["documents"] == ["Fixture evidence"]
+    ''')

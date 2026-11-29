@@ -18,6 +18,14 @@ For maintained GUI, Streamlit and CLI generation, see [request admission and ver
 8. run localrag.py (with query re-write)
 9. run localrag_no_rewrite.py (no query re-write)
 
+### Maintained local Chroma setup
+
+- Launch Qt with `python rag_gui.py`. Under **ChromaDB**, choose the directory containing `chroma.sqlite3`, enter or select the exact collection name, and click **Connect**. A new installation suggests the checkout's `chroma` directory and `html_chunks_text_in_documents`. Saved selections take precedence.
+- Launch Streamlit with `streamlit run streamlit_app.py`. Both search and generation use `EASY_RAG_CHROMA_DIR` and `EASY_RAG_CHROMA_COLLECTION`. Set them before launching Streamlit. The defaults are `./chroma` and `html_chunks_temp`. Use **Reconnect Chroma on next query** to retry a replaced selection.
+- `python groq_lama_chromadb_RAG_ETTS.py --offline-search "query"` uses the checkout's `chroma` directory and `html_chunks_text_in_documents`. `python streamlit_groq_lama_chromadb_RAG_ETTS.py --offline-search "query"` uses `./chroma` and `html_chunks_temp`.
+- An empty installation needs an existing populated store or an explicit ingestion run. The maintained watcher and validated CSV importer default to `./chroma` and `html_chunks_text_in_documents`. The CSV importer requires its matching producer provenance sidecar. Point Streamlit at the collection you actually populated.
+- If a store is incompatible, use the Chroma version that created it or open a separate compatible store. Check local permissions for access failures and retry after an active operation finishes. Connecting and searching preserve collection metadata and do not apply schema migrations.
+
 ### Email RAG Setup
 1. git clone https://github.com/AllAboutAI-YT/easy-local-rag.git
 2. cd dir

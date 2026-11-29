@@ -34,10 +34,10 @@ def watcher_module(monkeypatch):
 
 
 def test_watcher_import_never_opens_or_creates_a_chroma_store(monkeypatch, watcher_module):
-    import chromadb
+    import chroma_hybrid_retrieval
 
     opened = Mock(side_effect=AssertionError("watcher import opened Chroma"))
-    monkeypatch.setattr(chromadb, "PersistentClient", opened)
+    monkeypatch.setattr(chroma_hybrid_retrieval, "open_writer_collection", opened)
 
     watcher_module()
 
@@ -47,11 +47,9 @@ def test_watcher_import_never_opens_or_creates_a_chroma_store(monkeypatch, watch
 def test_watcher_retries_a_failed_lazy_writer_open(monkeypatch, tmp_path, watcher_module):
     watcher = watcher_module()
     handler = watcher.FileChangeHandler(str(tmp_path), str(tmp_path / "vault.json"))
-    client = object()
     selected = object()
     opened = Mock(side_effect=[RuntimeError("locked"), selected])
-    monkeypatch.setattr(watcher.chromadb, "PersistentClient", Mock(return_value=client))
-    monkeypatch.setattr(watcher, "open_collection_for_embedding_write", opened)
+    monkeypatch.setattr(watcher, "open_writer_collection", opened)
 
     with pytest.raises(RuntimeError, match="locked"):
         handler._get_writer_collection()

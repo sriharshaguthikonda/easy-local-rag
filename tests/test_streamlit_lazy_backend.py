@@ -21,23 +21,29 @@ def test_streamlit_search_mode_does_not_load_the_generation_backend(
 def test_streamlit_initializes_the_retrieval_backend_on_first_use(
     load_streamlit_app, monkeypatch
 ):
-    app, _display = load_streamlit_app
+    app, display = load_streamlit_app
     calls = []
-    backend = SimpleNamespace(collection=None)
+    selection = object()
 
-    def initialize():
-        calls.append("initialize")
-        backend.collection = object()
+    def open_existing(path, name):
+        calls.append((path, name))
+        return selection
 
     def retrieve(prompt, **options):
         calls.append((prompt, options))
         return "", []
 
-    backend.initialize_collection = initialize
-    backend.get_relevant_context_hybrid = retrieve
+    backend = SimpleNamespace(collection=None, get_relevant_context_hybrid=retrieve)
+    monkeypatch.setattr(app, "open_local_collection", open_existing)
     monkeypatch.setitem(sys.modules, "streamlit_groq_lama_chromadb_RAG_ETTS", backend)
 
     app.get_relevant_context_hybrid("first", rewrite=False)
     app.get_relevant_context_hybrid("next", rewrite=False)
 
-    assert calls == ["initialize", ("first", {"rewrite": False}), ("next", {"rewrite": False})]
+    assert calls == [
+        ("./chroma", "html_chunks_temp"),
+        ("first", {"rewrite": False, "selected_collection": selection}),
+        ("next", {"rewrite": False, "selected_collection": selection}),
+    ]
+    assert display.session_state.chroma_selection is selection
+    assert backend.collection is None

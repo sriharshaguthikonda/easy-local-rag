@@ -506,3 +506,36 @@ def test_streamlit_stops_if_budget_would_change_system_or_current_evidence(
     assert answer is None
     assert sources[0]["document"] == "evidence"
     assert display.errors == ["The full evidence does not fit the input budget."]
+
+
+def test_pending_answer_cannot_publish_to_a_replaced_session_selection(
+    load_streamlit_app, monkeypatch,
+):
+    app, display = load_streamlit_app
+    app._initialize_session()
+    display.rerun = lambda: None
+    display.session_state.allow_cloud_speech = True
+    display.session_state.chroma_selection_key = app.chroma_configuration()
+    stale = SimpleNamespace(validate=lambda: pytest.fail("the expired selection was reused"))
+    display.session_state.chroma_selection = stale
+    published = []
+    monkeypatch.setattr(app, "_publish_answer", lambda *args: published.append(args))
+    monkeypatch.setattr(
+        app, "_bound_retriever", lambda selection: (
+            lambda *args, **kwargs: ("evidence", [{"file_name": "source.txt", "document": "evidence"}])
+        ),
+    )
+    job = app.start_generation_job(
+        "Question", "System", provider="ollama", preferred="local-model",
+        router=SimpleNamespace(generate=lambda **request: completed_excerpt("evidence")),
+    )
+    job.thread.join(timeout=3)
+    assert not job.thread.is_alive()
+    display.session_state.chroma_selection = SimpleNamespace(id="new")
+
+    app._generation_observer_impl()
+
+    assert published == []
+    assert display.session_state.current_sources == []
+    assert display.session_state.current_citations == []
+    assert display.session_state.conversation_history == []

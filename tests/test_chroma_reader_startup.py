@@ -5,12 +5,12 @@ These checks use injected openers only. They never need a real user store.
 
 import importlib
 import io
+from pathlib import Path
 
 import pytest
+from streamlit.testing.v1 import AppTest
 
-
-class MissingStoreError(RuntimeError):
-    code = "missing_store"
+from chroma_hybrid_retrieval import ChromaAccessError
 
 
 @pytest.mark.parametrize("module_name", [
@@ -23,7 +23,7 @@ def test_offline_cli_reports_missing_store_without_search_or_provider(module_nam
     output = io.StringIO()
 
     def missing_store(*_args):
-        raise MissingStoreError("synthetic missing store")
+        raise ChromaAccessError("missing_store")
 
     def must_not_search(*_args, **_kwargs):
         searched.append(True)
@@ -40,7 +40,7 @@ def test_offline_cli_reports_missing_store_without_search_or_provider(module_nam
     assert searched == []
     message = output.getvalue().lower()
     assert "missing_store" in message
-    assert "ingest" in message or "select" in message
+    assert "ingest" in message or "choose" in message
 
 
 def test_streamlit_offline_reader_uses_configured_store_and_collection(monkeypatch, tmp_path):
@@ -49,6 +49,9 @@ def test_streamlit_offline_reader_uses_configured_store_and_collection(monkeypat
 
     class Collection:
         id = "synthetic-selection"
+
+        def validate(self):
+            return self
 
     def open_selected(path, name):
         observed.append((path, name))
@@ -81,9 +84,35 @@ def test_streamlit_failed_offline_search_clears_evidence_without_erasing_history
 
 def test_streamlit_reader_failure_has_actionable_setup_guidance(monkeypatch):
     app = importlib.import_module("streamlit_app")
-    monkeypatch.setattr(app, "_offline_sources", lambda _query: (_ for _ in ()).throw(MissingStoreError()))
-
-    message = app.offline_search_error_message(MissingStoreError())
+    message = app.reader_error_message(ChromaAccessError("missing_store"))
 
     assert "missing_store" in message
-    assert "ingest" in message or "select" in message
+    assert "ingest" in message or "choose" in message
+
+
+def test_streamlit_apptest_fresh_sessions_share_configuration_without_writes(monkeypatch, tmp_path):
+    """Exercise the real Streamlit runtime without a configured Chroma store."""
+    store = tmp_path / "fresh-store"
+    monkeypatch.setenv("EASY_RAG_CHROMA_DIR", str(store))
+    monkeypatch.setenv("EASY_RAG_CHROMA_COLLECTION", "selected_collection")
+    app_path = Path(__file__).resolve().parents[1] / "streamlit_app.py"
+
+    sessions = [AppTest.from_file(str(app_path)), AppTest.from_file(str(app_path))]
+    for session in sessions:
+        session.session_state["generation_provider"] = "offline"
+        session.run(timeout=30)
+        assert not session.exception
+
+    assert not store.exists()
+
+    first, second = sessions
+    first.chat_input[0].set_value("needle").run(timeout=30)
+
+    assert not first.exception
+    assert first.session_state["current_sources"] == []
+    assert first.session_state["current_citations"] == []
+    assert second.session_state["conversation_history"] == []
+    assert any(
+        "ingest" in error.value.lower() or "select" in error.value.lower()
+        for error in first.error
+    )

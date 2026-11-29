@@ -7,9 +7,11 @@ from PyQt5.QtCore import Qt, QThread, pyqtSignal
 from PyQt5.QtWidgets import QListWidgetItem, QMessageBox, QTableWidgetItem
 
 from chroma_hybrid_retrieval import (
-    CAPTURE_PROCESS_TIMEOUT, canonical_store_path, distance_key, persistent_selection,
+    CAPTURE_PROCESS_TIMEOUT, ChromaAccessError, canonical_store_path, distance_key,
+    persistent_selection, validate_existing_collection,
 )
 from GUI_context import rewrite_input_and_generate_synonyms
+from embedding_contract import EmbeddingContractError
 
 
 _MODULE_PATH = os.path.dirname(os.path.abspath(__file__))
@@ -25,7 +27,8 @@ import ollama
 
 args = json.loads(os.environ["_DS_ARGS"])
 sys.path.insert(0, args["module_path"])
-from chroma_hybrid_retrieval import search_keywords, search_path_in_worker, self_test_query
+from chroma_hybrid_retrieval import ChromaAccessError, search_keywords, search_path_in_worker, self_test_query
+from embedding_contract import EmbeddingContractError
 
 path = args["path"]
 name = args["col_name"]
@@ -34,6 +37,7 @@ model = args["embedding_model"]
 mode = args["mode"]
 top_k = int(args["top_k"])
 expected_id = args.get("collection_id")
+file_identity = args.get("chroma_file_identity")
 rewritten = args.get("rewritten_input", query) if mode == "hybrid" else query
 
 
@@ -41,31 +45,40 @@ def embed():
     return ollama.embeddings(model=model, prompt=rewritten, keep_alive=-1)["embedding"]
 
 
-if mode == "self_test":
-    result = self_test_query(path, name, model, expected_id, embed, top_k, args["include"])
-    print(json.dumps(result, default=lambda value: value.tolist()))
-else:
-    hybrid = mode == "hybrid"
-    rows = search_path_in_worker(
-        path, name, query, embedding_model=model, embed=embed, expected_id=expected_id,
-        top_k=top_k, filter_text=args.get("filter_text", ""),
-        vector_weight=float(args["alpha"]) if hybrid else 1.0,
-        lexical_weight=float(args["gamma"]) if hybrid else 0.0,
-        keyword_weight=float(args["beta"]) if hybrid else 0.0,
-        phrase_weight=float(args["delta"]) if hybrid else 0.0,
-        words=search_keywords(rewritten, args.get("synonym_dict", {})),
-        phrase=rewritten, exact_window=not hybrid,
-    )
-    for row in rows:
-        meta, distance = row["meta"], row["distance"]
-        similarity = None if distance is None else 1.0 - distance
-        row.update(
-            metadata=meta, file_name=str(meta.get("file_name") or "Unknown"),
-            file_path=meta.get("file_path"), similarity=similarity,
+try:
+    if mode == "self_test":
+        result = self_test_query(
+            path, name, model, expected_id, embed, top_k, args["include"],
+            expected_file_identity=file_identity,
         )
-        if not hybrid:
-            row["final_score"] = similarity
-    print(json.dumps({"results": rows}))
+        print(json.dumps(result, default=lambda value: value.tolist()))
+    else:
+        hybrid = mode == "hybrid"
+        rows = search_path_in_worker(
+            path, name, query, embedding_model=model, embed=embed, expected_id=expected_id,
+            expected_file_identity=file_identity,
+            top_k=top_k, filter_text=args.get("filter_text", ""),
+            vector_weight=float(args["alpha"]) if hybrid else 1.0,
+            lexical_weight=float(args["gamma"]) if hybrid else 0.0,
+            keyword_weight=float(args["beta"]) if hybrid else 0.0,
+            phrase_weight=float(args["delta"]) if hybrid else 0.0,
+            words=search_keywords(rewritten, args.get("synonym_dict", {})),
+            phrase=rewritten, exact_window=not hybrid,
+        )
+        for row in rows:
+            meta, distance = row["meta"], row["distance"]
+            similarity = None if distance is None else 1.0 - distance
+            row.update(
+                metadata=meta, file_name=str(meta.get("file_name") or "Unknown"),
+                file_path=meta.get("file_path"), similarity=similarity,
+            )
+            if not hybrid:
+                row["final_score"] = similarity
+        print(json.dumps({"results": rows}))
+except ChromaAccessError as error:
+    print(json.dumps({"access_code": error.code}))
+except EmbeddingContractError as error:
+    print(json.dumps({"contract_error": str(error)}))
 """
 
 
@@ -91,12 +104,14 @@ class DirectSearchSubprocessWorker(QThread):
         rewrite_settings=None,
         filter_text="",
         collection_id=None,
+        chroma_file_identity=None,
     ):
         super().__init__()
         self.query = query
         self.chroma_path = chroma_path
         self.collection_name = collection_name
         self.collection_id = collection_id
+        self.chroma_file_identity = chroma_file_identity
         self.filter_text = filter_text
         self.embed_model = embed_model
         self.rewrite_settings = dict(rewrite_settings or {})
@@ -116,55 +131,61 @@ class DirectSearchSubprocessWorker(QThread):
         self.status_update.emit(status)
 
     def run(self):
-        rewritten_input, synonym_dict = self.query, {}
-        if self.mode == "hybrid":
-            rewritten_input, synonym_dict = rewrite_input_and_generate_synonyms(
-                self.rewrite_settings, self.query, on_result=self._report_rewrite_model,
-            )
-        alpha = float(self.alpha)
-        beta = float(self.beta)
-        gamma = float(self.gamma)
-        delta = float(self.delta)
-        mode = self.mode
-        ds_args = json.dumps({
-            "module_path": _MODULE_PATH,
-            "path": self.chroma_path,
-            "col_name": self.collection_name,
-            "collection_id": self.collection_id,
-            "filter_text": self.filter_text,
-            "query": self.query,
-            "embedding_model": self.embed_model,
-            "rewritten_input": rewritten_input,
-            "synonym_dict": synonym_dict,
-            "top_k": int(self.n_results),
-            "alpha": alpha,
-            "beta": beta,
-            "gamma": gamma,
-            "delta": delta,
-            "mode": mode,
-            "include": self.include,
-        })
         try:
+            rewritten, synonyms = self.query, {}
+            if self.mode == "hybrid":
+                validate_existing_collection(
+                    self.chroma_path, self.collection_name, expected_id=self.collection_id,
+                    expected_file_identity=self.chroma_file_identity,
+                )
+                rewritten, synonyms = rewrite_input_and_generate_synonyms(
+                    self.rewrite_settings, self.query, on_result=self._report_rewrite_model,
+                )
+            ds_args = json.dumps({
+                "module_path": _MODULE_PATH,
+                "path": self.chroma_path,
+                "col_name": self.collection_name,
+                "collection_id": self.collection_id,
+                "chroma_file_identity": self.chroma_file_identity,
+                "filter_text": self.filter_text,
+                "query": self.query,
+                "embedding_model": self.embed_model,
+                "rewritten_input": rewritten,
+                "synonym_dict": synonyms,
+                "top_k": int(self.n_results),
+                "alpha": float(self.alpha),
+                "beta": float(self.beta),
+                "gamma": float(self.gamma),
+                "delta": float(self.delta),
+                "mode": self.mode,
+                "include": self.include,
+            })
             env = {**os.environ, "_DS_ARGS": ds_args, "PYTHONIOENCODING": "utf-8"}
             result = subprocess.run(
                 [sys.executable, "-c", _SEARCH_SCRIPT],
-                capture_output=True,
-                encoding="utf-8",
-                timeout=CAPTURE_PROCESS_TIMEOUT,
-                env=env,
+                capture_output=True, encoding="utf-8", timeout=CAPTURE_PROCESS_TIMEOUT, env=env,
             )
-            if result.returncode != 0:
-                raise RuntimeError(
-                    f"Subprocess query failed rc={result.returncode} stderr={result.stderr.strip()} stdout={result.stdout.strip()}"
-                )
-            payload = json.loads(result.stdout)
-            formatted = payload.get("results") or []
-            self.results_ready.emit(formatted)
-        except Exception as e:
-            import traceback as _tb
+            self.results_ready.emit(_read_search_response(result).get("results") or [])
+        except (ChromaAccessError, EmbeddingContractError) as error:
+            self.error_occurred.emit(str(error))
+        except subprocess.TimeoutExpired:
+            self.error_occurred.emit(str(ChromaAccessError("busy")))
+        except Exception:
+            self.error_occurred.emit(str(ChromaAccessError("unavailable_store")))
 
-            _tb.print_exc()
-            self.error_occurred.emit(str(e))
+
+def _read_search_response(result):
+    if result.returncode != 0:
+        raise ChromaAccessError("unavailable_store")
+    try:
+        payload = json.loads(result.stdout)
+    except ValueError as error:
+        raise ChromaAccessError("unavailable_store") from error
+    if "access_code" in payload:
+        raise ChromaAccessError(payload["access_code"])
+    if "contract_error" in payload:
+        raise EmbeddingContractError(payload["contract_error"])
+    return payload
 
 
 class DirectSearchMixin:
@@ -255,12 +276,13 @@ class DirectSearchMixin:
         if provider == "groq":
             rewrite_settings["generation_router_groq"] = self.get_generation_router(provider)
         self._direct_request_scope = self._direct_scope()
-        path, name, collection_id, filter_text = self._direct_request_scope
+        path, name, collection_id, file_identity, filter_text = self._direct_request_scope
         worker = DirectSearchSubprocessWorker(
             query=query,
             chroma_path=path,
             collection_name=name,
             collection_id=collection_id,
+            chroma_file_identity=file_identity,
             filter_text=filter_text,
             embed_model=self.settings.get("embedding_model"),
             rewrite_model=self.settings.get("groq_rewrite_model", self.settings.get("model_name", "")),
@@ -290,11 +312,13 @@ class DirectSearchMixin:
         name = name_widget.currentText() if name_widget else self.settings.get("collection_name")
         path = canonical_store_path(path) if path else ""
         selection = persistent_selection(self.collection)
-        collection_id = (
-            selection["expected_id"] if selection and (path, name) == (selection["path"], selection["name"])
-            else None
-        )
-        return (path, name, collection_id, filt.text().strip().casefold() if filt else "")
+        if selection and (path, name) == (selection["path"], selection["name"]):
+            collection_id = selection["expected_id"]
+            identity = selection.get("expected_file_identity")
+        else:
+            collection_id = identity = None
+        filter_text = filt.text().strip().casefold() if filt else ""
+        return path, name, collection_id, identity, filter_text
 
     def invalidate_direct_results(self, *_):
         self._direct_request_scope = None
@@ -457,6 +481,7 @@ class DirectSearchMixin:
             "path": self.settings.get("chromadb_path"),
             "col_name": getattr(self.collection, "name", self.settings.get("collection_name")),
             "collection_id": str(self.collection.id) if hasattr(self.collection, "id") else None,
+            "chroma_file_identity": getattr(self.collection, "file_identity", None),
             "query": query,
             "embedding_model": self.settings.get("embedding_model"),
             "top_k": int(n_results),
@@ -471,14 +496,7 @@ class DirectSearchMixin:
                 text=True,
                 timeout=30,
             )
-            if result.returncode != 0:
-                raise RuntimeError(f"Subprocess query failed rc={result.returncode} stderr={result.stderr.strip()} stdout={result.stdout.strip()}")
-            if not result.stdout:
-                raise RuntimeError("Subprocess query produced no output")
-            try:
-                return json.loads(result.stdout)
-            except Exception as je:
-                raise RuntimeError(f"Failed to parse subprocess JSON: {je}; raw={result.stdout!r}")
+            return _read_search_response(result)
         except Exception as e:
             import traceback as _tb
 
