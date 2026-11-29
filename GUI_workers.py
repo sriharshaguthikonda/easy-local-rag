@@ -19,6 +19,14 @@ from rag_prompting import (
 from embedding_contract import validate_embedding_compatibility
 
 
+_LMSTUDIO_EXCERPT_INSTRUCTION = (
+    "For a fact question, copy the shortest self-contained statement of the fact, including its subject. "
+    "When a question asks for exact words, such as a recorded instruction, copy only the requested words "
+    "and omit surrounding attribution or labels unless the question asks for them. "
+    "If the source does not state the requested information, return an empty excerpts array."
+)
+
+
 class ChatWorker(QThread):
     """Generate one answer through the selected provider router.
 
@@ -138,6 +146,7 @@ class ChatWorker(QThread):
                 prepared = prepare_structural_answer(
                     self.settings["system_message"], self.user_input, sources,
                     self.conversation_history,
+                    task_instruction=_LMSTUDIO_EXCERPT_INSTRUCTION if provider == "lmstudio" else "",
                 )
                 result = self._router_generate(prepared)
         except AnswerPreparationError as error:

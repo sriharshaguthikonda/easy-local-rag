@@ -15,6 +15,8 @@ const CONTEXT = "llm.load.contextLength";
 const OVERFLOW = "llm.prediction.contextOverflowPolicy";
 const OUTPUT = "llm.prediction.maxPredictedTokens";
 const PROBE_DEFAULTS = { omitBosToken: false, omitEosToken: false };
+const ORNITH_REASONING_PREFIX = "<|im_start|>assistant\n<think>\n";
+const REASONING_END = "</think>";
 const digest = text => createHash("sha256").update(text, "utf8").digest("hex");
 const require = createRequire(import.meta.url);
 
@@ -260,7 +262,8 @@ export async function nativeSession({ baseUrl = LOOPBACK, idle, arm, disarm }) {
             });
             // SDK predictions buffer their own fragments, so an abort also
             // closes the transport if a peer continues sending after cancel.
-            const consumed = readAnswer(prediction, body.answerBytes);
+            const prefilledReasoning = prepared.rendered.endsWith(ORNITH_REASONING_PREFIX);
+            const consumed = readAnswer(prediction, body.answerBytes, prefilledReasoning);
             consumed.catch(error => fail(error.code ?? "invalid_response"));
             const result = await Promise.race([consumed, aborted]);
             if (failed !== undefined && call.id !== undefined) {
@@ -302,38 +305,56 @@ export async function nativeSession({ baseUrl = LOOPBACK, idle, arm, disarm }) {
     };
 }
 
-async function readAnswer(prediction, limit) {
+async function readAnswer(prediction, limit, prefilledReasoning) {
     const chunks = [];
     let bytes = 0;
     let received = 0;
+    let framing = prefilledReasoning ? undefined : "tagged";
     let reasoning = false;
     for await (const fragment of prediction) {
-        received += Buffer.byteLength(fragment.content, "utf8") + 1;
+        const length = Buffer.byteLength(fragment.content, "utf8");
+        received += length + 1;
         check(received <= FRAME_LIMIT / 8);
+        if (prefilledReasoning || fragment.reasoningType === "none") {
+            bytes += length;
+            check(bytes <= limit);
+        }
+        if (framing === undefined) {
+            // This exact native renderer marker has already opened reasoning.
+            // The installed raw mapper normally emits only plain text fragments.
+            framing = fragment.reasoningType === "none" ? "plain" : "tagged";
+            reasoning = framing === "tagged";
+        }
+        check(framing !== "plain" || fragment.reasoningType === "none");
         switch (fragment.reasoningType) {
         case "reasoningStartTag":
-            check(!reasoning);
+            check(!prefilledReasoning && !reasoning);
             reasoning = true;
             break;
         case "reasoningEndTag":
-            check(reasoning);
+            check(reasoning && (!prefilledReasoning || fragment.content === REASONING_END));
             reasoning = false;
             break;
         case "reasoning":
-            check(reasoning || !fragment.isStructural);
+            check(reasoning || (!prefilledReasoning && !fragment.isStructural));
             break;
         case "none":
             check(!reasoning && !fragment.isStructural);
-            bytes += Buffer.byteLength(fragment.content, "utf8");
-            check(bytes <= limit);
             chunks.push(fragment.content);
             break;
         default:
             throw new Failure("invalid_response");
         }
     }
-    check(!reasoning, "incomplete");
-    return { receipt: await prediction.result(), text: chunks.join("") };
+    check(framing !== undefined && !reasoning, "incomplete");
+    let text = chunks.join("");
+    if (framing === "plain") {
+        const end = text.indexOf(REASONING_END);
+        check(end >= 0, "incomplete");
+        check(!text.slice(0, end).includes("<think>"));
+        text = text.slice(end + REASONING_END.length);
+    }
+    return { receipt: await prediction.result(), text };
 }
 
 async function run(marker, lms) {
