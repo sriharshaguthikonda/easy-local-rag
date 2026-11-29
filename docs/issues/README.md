@@ -76,7 +76,8 @@ unresolved placeholder, implementer choice, or speculative dependency.
 | #27 structural (maintained Chroma) | complete | The [owner-approved packet](https://github.com/sriharshaguthikonda/easy-local-rag/pull/70) and [separate activation](https://github.com/sriharshaguthikonda/easy-local-rag/pull/71) preceded [implementation PR #72](https://github.com/sriharshaguthikonda/easy-local-rag/pull/72), merged to the maintained GUI branch as `a8926023f8c4ef56ec632137200e6ff9904ca675`. The [verification receipt](../superpowers/plans/2026-11-27-issue-027-structural-validation-implementation.md#implementation-receipt) records the exact reviewed head, RED commits and offline tests. Full #27 remains open with its canonical dependencies. |
 | #13 | closed | The one-time maintained Chroma exception completed through [PR #76](https://github.com/sriharshaguthikonda/easy-local-rag/pull/76) at GUI merge 435e8f1d7f0212549ab566f5b4c402fadad1d564. The independently reviewed head cea1421796f20cf369dc9a5830d52396e9cf747e passed 534 network-denied tests and 11 native synthetic Chroma cases. See the [verification receipt](ISSUE-013-tiktoken-counter.md#verification-receipt). |
 | #22 LM Studio (maintained Chroma) | complete | [PR #80](https://github.com/sriharshaguthikonda/easy-local-rag/pull/80) merged to the maintained GUI branch at `05a21269821bae0bf1280d6207361ee882eb9ff5`. See the [verification receipt](ISSUE-022-provider-modes.md#maintained-chroma-lm-studio-verification). |
-| Active issue | none | The maintained Chroma LM Studio exception is complete. Production enrolment, full #22, full #27, #2 and migration retain their gates. |
+| #7 | planning | The owner approved one maintained Chroma exception on 29 November 2026. See the [frozen packet](../superpowers/plans/2026-11-29-issue-007-lazy-chromadb-implementation.md). A separate activation merge precedes implementation. |
+| Active issue | none | The maintained Chroma LM Studio exception is complete and #7 awaits activation. Production enrolment, full #22, full #27, #2 and migration retain their gates. |
 
 Workers use this lifecycle exactly: `planner packet -> ChatGPT review -> GSD checker ->
 corrector -> docs merge -> separate activation PR merge -> implementer initial TDD commit -> code-review agent ->
@@ -137,7 +138,7 @@ approval, rollback, or scope means a separate packet.
 | Issue | Maintained default | Retirement default | Closure route |
 |---|---|---|---|
 | #5 | One-time maintained ChromaDB request-boundary exception | #25 retires unsafe legacy builders | guarded requests, permission and regression evidence; full #27 stays separate |
-| #7 | after #22B freezes supported clients, create a dedicated packet only if Chroma UI remains supported | close from #25 retirement proof | fresh-path/import regression or verified retirement |
+| #7 | One-time exception for the maintained Chroma entry points | #25 governs eventual retirement | Verified fresh-path, import, retry and existing-data regressions |
 | #8 | #26A early hygiene | #26C final supported-path proof | maintained-entry-point coverage or verified retirement |
 | #10 | One-time maintained Chroma exception | verified retirement remains a later route | independent full-corpus, identity and concurrency verification |
 | #11 | one-time approved maintained Chroma guard and CSV provenance coverage | verified retirement remains an ordinary route outside this exception | independently verified maintained-path regressions |
