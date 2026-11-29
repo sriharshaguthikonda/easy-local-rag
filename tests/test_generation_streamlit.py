@@ -395,6 +395,28 @@ def test_selected_router_and_strict_policy_cross_retrieval_boundary(
     assert retrieval_calls[0][1]["router"] is router
     assert retrieval_calls[0][1]["strict"] is True
 
+
+def test_generation_reports_wrapped_embedding_contract_failure(load_streamlit_app):
+    app, display = load_streamlit_app
+    app._initialize_session()
+    error = app.EmbeddingContractError("Collection was indexed with fixture-a, but the request uses fixture-b.")
+    generated = []
+
+    def retrieve(_query, **_options):
+        raise RuntimeError("Retrieval failed") from error
+
+    job = app.start_generation_job(
+        "question", "system", router=SimpleNamespace(generate=lambda **request: generated.append(request)),
+        retrieve=retrieve,
+    )
+    job.thread.join(timeout=3)
+    assert not job.thread.is_alive()
+    app._generation_observer_impl()
+
+    assert display.session_state.last_generation_error == str(error)
+    assert display.session_state.current_sources == []
+    assert generated == []
+
 @pytest.mark.parametrize("quote", [
     "![synthetic](https://example.invalid/answer-marker) [77].",
     "A quotation with no embedded citation.",

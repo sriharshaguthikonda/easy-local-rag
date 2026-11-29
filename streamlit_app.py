@@ -482,7 +482,9 @@ def _run_generation_job(job, router, **request):
     except (ChromaAccessError, EmbeddingContractError) as error:
         job.access_error = error
         result = AnswerResult(AnswerStatus.INSUFFICIENT_EVIDENCE, provider=job.provider)
-    except Exception:
+    except Exception as error:
+        if prepared is None and isinstance(error.__cause__, EmbeddingContractError):
+            job.access_error = error.__cause__
         status = AnswerStatus.PROVIDER_FAILED if prepared else AnswerStatus.INSUFFICIENT_EVIDENCE
         result = AnswerResult(status, provider=job.provider)
     with job.lock:
