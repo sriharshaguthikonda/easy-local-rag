@@ -25,6 +25,12 @@ With the optional libraries installed, run each case in a fresh process.
     node --conditions=browser bridge.test.mjs changed
     node --conditions=browser bridge.test.mjs noEcho
     node --conditions=browser bridge.test.mjs echoMismatch
+    node --conditions=browser bridge.test.mjs prefilledRaw
+    node --conditions=browser bridge.test.mjs prefilledTagged
+    node --conditions=browser bridge.test.mjs prefilledMissing
+    node --conditions=browser bridge.test.mjs prefilledNested
+    node --conditions=browser bridge.test.mjs prefilledMixed
+    node --conditions=browser bridge.test.mjs prefilledOverflow
 
 The fake peer uses an ephemeral loopback port and no model. The Python synthetic tests use the real router admission and PyQt worker with fixture inputs and synthetic outputs. The fixture file is shared with the proposed live packet. Its insufficient-evidence case demonstrates that an irrelevant verbatim excerpt can pass span validation and still fail the smoke's relevance criterion. No real collection is needed.
 
