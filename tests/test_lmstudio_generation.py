@@ -1,0 +1,508 @@
+"""Maintained Qt LM Studio contract, using no model or corpus files."""
+
+import hashlib
+import json
+import threading
+from contextlib import contextmanager
+from dataclasses import replace
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from generation_models import GenerationError
+from rag_prompting import AnswerStatus
+from test_generation_qt import qapp
+
+
+MODEL = "fixture-ornith"
+MARKER = "<|assistant|>\n"
+SYSTEM = {"role": "system", "content": "Use the evidence."}
+QUERY = {"role": "user", "content": "Atlas: π blue.\nWhich color?"}
+MESSAGES = [SYSTEM, QUERY]
+
+
+def render(messages):
+    return "<s>\n" + "".join(m["content"] + "\n" for m in messages) + MARKER
+
+
+def digest(value):
+    return hashlib.sha256(value.encode("utf-8")).hexdigest()
+
+
+@pytest.fixture
+def deployment():
+    from lmstudio_generation import Deployment, RENDER_PROBE
+
+    return Deployment(
+        model_id=MODEL, model_key="fixture/model", model_path="fixture/model.gguf",
+        size_bytes=456, instance_reference="fixture-instance-reference",
+        context_tokens=64, output_tokens=16, generation_marker=MARKER,
+        render_probe_sha256=digest(render(RENDER_PROBE)),
+        framing_min=0, framing_max=2, evidence_sha256="e" * 64,
+    )
+
+
+class Session:
+    def __init__(self, deployment):
+        self.identity = deployment.identity()
+        self.metadata = {**self.identity, "effectiveContext": deployment.context_tokens}
+        self.requests = []
+        self.used = []
+        self.count = 5
+        self.render_override = None
+        self.render_digest_override = None
+        self.terminal = {}
+        self.omit_terminal = ()
+        self.failure = None
+        self.during = None
+        self.released = False
+        self.busy = False
+
+    @contextmanager
+    def open(self, deployment, cancelled):
+        if self.busy:
+            raise GenerationError("resource_busy")
+        self.used.append("open")
+        try:
+            yield self
+        finally:
+            self.released = True
+
+    def request(self, command, body, cancelled):
+        self.requests.append(command)
+        if command == "inspect":
+            return self.metadata
+        if command == "prepare":
+            output = self.render_override or render(body["messages"])
+            self.used.append(output)
+            return {
+                "rendered": output, "promptSha256": self.render_digest_override or digest(output),
+                "nativeTokens": self.count, "effectiveContext": self.metadata.get("effectiveContext"),
+            }
+        assert command == "predict"
+        if self.during:
+            self.during()
+        if self.failure:
+            raise self.failure
+        assert body["promptSha256"] == digest(self.used[-1])
+        receipt = {
+            "text": "fixture answer", "stopReason": "eosFound", "truncated": False,
+            "promptTokens": self.count + 1, "outputTokens": 2,
+            "maxTokens": body["maxTokens"], "overflow": "stopAtLimit",
+            "effectiveContext": self.metadata.get("effectiveContext"), "identity": self.identity,
+            **self.terminal,
+        }
+        for key in self.omit_terminal:
+            receipt.pop(key)
+        return receipt
+
+
+def generate(deployment, session, **options):
+    from lmstudio_generation import LMStudioRouter
+
+    router = LMStudioRouter(deployment, session_factory=session.open)
+    return router.generate(**{
+        "preferred": MODEL, "messages": MESSAGES, "mode": "local-chat",
+        "max_output_tokens": 12, "text_only": True, "answer_buffer_bytes": 128,
+        **options,
+    })
+
+
+def test_native_count_and_full_output_are_reserved_at_limit(deployment):
+    session = Session(deployment)
+    session.count = 50
+    result = generate(deployment, session)
+    assert result.provider == "lmstudio"
+    assert result.finish_reason == "stop"
+    assert result.admission.input_count.tokens == 52
+    assert result.admission.output_tokens == 12
+    assert result.admission.context_tokens == 64
+    assert session.requests == ["inspect", "prepare", "predict"]
+    assert session.released
+
+
+def test_admission_drops_whole_history_turn_only(deployment):
+    session = Session(deployment)
+    original_request = session.request
+
+    def request(command, body, cancelled):
+        if command == "prepare":
+            session.count = 51 if len(body["messages"]) > 2 else 50
+        return original_request(command, body, cancelled)
+
+    session.request = request
+    history = [{"role": "user", "content": "prior query"}, {"role": "assistant", "content": "prior answer"}]
+    outcome = generate(deployment, session, messages=[SYSTEM, *history, QUERY])
+    assert outcome.admission.history_turns_removed == 1
+    assert session.used[-1] == render([SYSTEM, QUERY])
+    assert session.requests == ["inspect", "prepare", "prepare", "predict"]
+
+
+def test_lower_operator_context_limit_keeps_loaded_capacity_binding(deployment):
+    deployment = replace(deployment, context_ceiling=62)
+    session = Session(deployment)
+    session.count = 49
+    with pytest.raises(GenerationError, match="fit"):
+        generate(deployment, session)
+    assert "predict" not in session.requests
+
+
+@pytest.mark.parametrize("context", [None, True, 0, 63, 65])
+def test_capacity_must_match_verified_loaded_value(deployment, context):
+    session = Session(deployment)
+    session.metadata["effectiveContext"] = context
+    with pytest.raises(GenerationError):
+        generate(deployment, session)
+    assert "predict" not in session.requests
+
+
+@pytest.mark.parametrize("field", ["identifier", "modelKey", "instanceReference", "sizeBytes", "path", "deviceIdentifier"])
+def test_loaded_identity_mismatch_is_terminal_before_dispatch(deployment, field):
+    session = Session(deployment)
+    session.metadata[field] = "different"
+    with pytest.raises(GenerationError):
+        generate(deployment, session)
+    assert "predict" not in session.requests
+
+
+def test_strict_model_pin_and_cloud_request_fail_without_opening_sdk(deployment):
+    session = Session(deployment)
+    for options in ({"preferred": None}, {"preferred": "other-model"}, {"provider": "groq"},
+                    {"mode": "cloud"}, {"tools": []}, {"preset": "unsafe"}):
+        with pytest.raises(GenerationError):
+            generate(deployment, session, **options)
+    assert not session.used
+
+
+@pytest.mark.parametrize("change", [
+    {"render_override": "<s>\nUse the evidence.\nAtlas: π blue.\nWhich color?\n"},
+    {"render_override": "<s>\nAtlas: pi blue.\n" + MARKER},
+    {"render_digest_override": "bad"},
+    {"count": 51},
+])
+def test_prompt_integrity_and_reservation_refuse_dispatch(deployment, change):
+    session = Session(deployment)
+    vars(session).update(change)
+    with pytest.raises(GenerationError, match="context|fit"):
+        generate(deployment, session)
+    assert "predict" not in session.requests
+
+
+def test_missing_framing_evidence_refuses_before_open(deployment):
+    session = Session(deployment)
+    with pytest.raises(GenerationError):
+        generate(replace(deployment, evidence_sha256=""), session)
+    assert not session.used
+
+
+@pytest.mark.parametrize("omit", [
+    ("truncated",),
+    ("truncated", "stopReason"),
+    ("truncated", "promptTokens", "outputTokens"),
+])
+def test_echoed_request_settings_cannot_attest_no_truncation(deployment, omit):
+    session = Session(deployment)
+    session.omit_terminal = omit
+    with pytest.raises(GenerationError):
+        generate(deployment, session)
+
+
+@pytest.mark.parametrize("state", [None, 0, "false"])
+def test_unknown_or_malformed_truncation_requires_evidence(deployment, state):
+    session = Session(deployment)
+    session.terminal["truncated"] = state
+    with pytest.raises(GenerationError):
+        generate(deployment, session)
+
+
+def test_lower_context_ceiling_alone_cannot_attest_no_truncation(deployment):
+    deployment = replace(deployment, context_ceiling=32)
+    session = Session(deployment)
+    session.terminal["truncated"] = None
+    with pytest.raises(GenerationError, match="without truncation"):
+        generate(deployment, session)
+
+
+@pytest.mark.parametrize("omit", [False, True])
+def test_verified_lower_capacity_bound_can_cover_unknown_truncation(deployment, omit):
+    deployment = replace(deployment, context_ceiling=32, no_truncation_evidence_sha256="b" * 64)
+    session = Session(deployment)
+    session.terminal["truncated"] = None
+    if omit:
+        session.omit_terminal = ("truncated",)
+    assert generate(deployment, session).finish_reason == "stop"
+
+
+@pytest.mark.parametrize("contradiction", [
+    {"truncated": True}, {"truncated": 0}, {"overflow": "truncateMiddle"},
+    {"maxTokens": 11}, {"promptTokens": 0}, {"stopReason": "contextLengthReached"},
+])
+def test_verified_capacity_bound_does_not_override_contradictory_receipt(deployment, contradiction):
+    deployment = replace(deployment, context_ceiling=32, no_truncation_evidence_sha256="b" * 64)
+    session = Session(deployment)
+    session.terminal = {"truncated": None, **contradiction}
+    with pytest.raises(GenerationError):
+        generate(deployment, session)
+
+
+@pytest.mark.parametrize("changes", [
+    {"no_truncation_evidence_sha256": "b" * 64},
+    {"context_ceiling": 32, "no_truncation_evidence_sha256": "e" * 64},
+    {"context_ceiling": 32, "no_truncation_evidence_sha256": "bad"},
+    {"context_ceiling": 64, "no_truncation_evidence_sha256": "b" * 64},
+])
+def test_no_truncation_bound_requires_separate_evidence_and_lower_ceiling(deployment, changes):
+    assert not replace(deployment, **changes).valid()
+
+
+@pytest.mark.parametrize(("supported", "ceiling", "expected"), [
+    (55_000, None, 55_000),
+    (120_000, None, 60_000),
+    (120_000, 120_000, 120_000),
+    (240_000, 240_000, 240_000),
+])
+def test_experimental_context_budget_stays_within_local_calibration(deployment, supported, ceiling, expected):
+    from lmstudio_generation import LMStudioRouter
+
+    deployment = replace(
+        deployment, context_tokens=262_144, output_tokens=1024, context_ceiling=ceiling,
+        calibrated_context=supported, no_truncation_evidence_sha256="b" * 64,
+    )
+    assert LMStudioRouter(deployment).catalogue()[0].context_tokens == expected
+    session = Session(deployment)
+    session.count = expected - 1024 - deployment.framing_max
+    session.omit_terminal = ("truncated", "effectiveContext", "maxTokens", "overflow")
+    result = generate(deployment, session, max_output_tokens=1024)
+    assert result.admission.output_tokens == 1024
+    assert result.admission.input_count.tokens + result.admission.output_tokens == expected
+    session.count += 1
+    session.requests.clear()
+    with pytest.raises(GenerationError, match="fit"):
+        generate(deployment, session, max_output_tokens=1024)
+    assert "predict" not in session.requests
+
+
+def test_default_context_is_60k_without_large_operator_selection(deployment):
+    from lmstudio_generation import LMStudioRouter
+
+    deployment = replace(deployment, context_tokens=262_144, output_tokens=1024)
+    assert LMStudioRouter(deployment).catalogue()[0].context_tokens == 60_000
+    assert not replace(deployment, context_ceiling=120_000).valid()
+
+
+@pytest.mark.parametrize(("ceiling", "seconds"), [(None, 300), (120_000, 600), (240_000, 1200)])
+def test_prediction_deadline_scales_with_calibrated_budget(deployment, ceiling, seconds):
+    deployment = replace(
+        deployment, context_tokens=262_144, output_tokens=1024, context_ceiling=ceiling,
+        calibrated_context=240_000, no_truncation_evidence_sha256="b" * 64,
+    )
+    assert deployment.prediction_timeout_seconds == seconds
+
+
+@pytest.mark.parametrize("changes", [
+    {"context_ceiling": 120_001},
+    {"calibrated_context": 0},
+    {"calibrated_context": True},
+    {"calibrated_context": 262_144},
+    {"no_truncation_evidence_sha256": None},
+])
+def test_calibrated_context_requires_reviewed_bound_and_rejects_larger_override(deployment, changes):
+    deployment = replace(
+        deployment, context_tokens=262_144, output_tokens=1024,
+        calibrated_context=120_000, no_truncation_evidence_sha256="b" * 64,
+    )
+    assert not replace(deployment, **changes).valid()
+
+
+@pytest.mark.parametrize(("field", "value"), [
+    ("promptTokens", None), ("outputTokens", None), ("identity", {}),
+    ("truncated", True), ("overflow", "rollingWindow"), ("maxTokens", 11),
+    ("effectiveContext", 65536), ("stopReason", "maxPredictedTokensReached"),
+])
+def test_calibrated_runtime_still_rejects_missing_required_or_contradictory_metadata(deployment, field, value):
+    deployment = replace(
+        deployment, context_tokens=262_144, output_tokens=1024,
+        calibrated_context=60_000, no_truncation_evidence_sha256="b" * 64,
+    )
+    session = Session(deployment)
+    session.omit_terminal = tuple(key for key in ("truncated", "maxTokens", "overflow", "effectiveContext") if key != field)
+    session.terminal[field] = value
+    with pytest.raises(GenerationError):
+        generate(deployment, session)
+    assert session.requests[-1] == "predict"
+
+
+@pytest.mark.parametrize("terminal", [
+    {"identity": {}}, {"effectiveContext": 63}, {"maxTokens": 11},
+    {"overflow": "truncateMiddle"}, {"stopReason": "contextLengthReached"},
+    {"stopReason": "maxPredictedTokensReached"}, {"stopReason": "toolCalls"},
+    {"stopReason": "failed"}, {"promptTokens": None}, {"promptTokens": 8},
+    {"promptTokens": 4}, {"outputTokens": 13}, {"outputTokens": None},
+    {"truncated": True}, {"text": "x" * 129},
+])
+def test_no_output_on_unverified_or_incomplete_terminal_receipt(deployment, terminal):
+    session = Session(deployment)
+    session.terminal = terminal
+    with pytest.raises(GenerationError):
+        generate(deployment, session)
+    assert session.requests[-1] == "predict"
+    assert session.released
+
+
+def test_cancellation_before_or_during_prediction(deployment):
+    cancelled = threading.Event()
+    session = Session(deployment)
+    cancelled.set()
+    with pytest.raises(GenerationError, match="[Cc]ancel"):
+        generate(deployment, session, cancelled=cancelled)
+    assert not session.requests
+    cancelled.clear()
+    session.during = cancelled.set
+    with pytest.raises(GenerationError, match="[Cc]ancel"):
+        generate(deployment, session, cancelled=cancelled)
+    assert session.released
+
+
+@pytest.mark.parametrize("busy", [True, False])
+def test_failure_or_slot_contention_uses_one_local_attempt(deployment, busy):
+    session = Session(deployment)
+    session.busy = busy
+    session.failure = RuntimeError("sensitive fixture details")
+    with pytest.raises(GenerationError) as error:
+        generate(deployment, session)
+    assert "sensitive" not in str(error.value)
+    assert session.requests.count("predict") == (0 if busy else 1)
+    assert session.released is not busy
+
+
+@pytest.mark.parametrize("answer", ["valid", "translated", "off", "search"])
+def test_qt_uses_structural_validator_and_never_falls_back(qapp, request, monkeypatch, answer):
+    import generation_models
+    from GUI_context import rewrite_input_and_generate_synonyms
+    from GUI_workers import ChatWorker
+
+    def cloud_or_other(*args, **kwargs):
+        pytest.fail("selected LM Studio route reached another provider")
+
+    monkeypatch.setattr(generation_models, "groq_router", cloud_or_other)
+    monkeypatch.setattr(generation_models, "ollama_router", cloud_or_other)
+    settings = {"generation_provider": "lmstudio", "lmstudio_model": MODEL,
+                "generation_router": SimpleNamespace(generate=cloud_or_other),
+                "system_message": SYSTEM["content"],
+                "generation_max_output_tokens": 12, "just_search": answer == "search"}
+    session = None
+    if answer in {"valid", "translated"}:
+        from lmstudio_generation import LMStudioRouter
+
+        deployment = request.getfixturevalue("deployment")
+        session = Session(deployment)
+        session.terminal["text"] = json.dumps({"excerpts": [
+            {"alias": 1, "quote": "Atlas: π blue." if answer == "valid" else "Atlas: pi blue."}
+        ]})
+        settings["generation_router_lmstudio"] = LMStudioRouter(deployment, session_factory=session.open)
+    assert rewrite_input_and_generate_synonyms(settings, "original") == ("original", {})
+    worker = ChatWorker("Color on Atlas?", settings, [
+        {"collection_id": "test", "chunk_id": "atlas", "file_name": "fixture.txt",
+         "document": "Atlas: π blue."},
+    ], [])
+    results, sink = [], []
+    worker.generation_result.connect(results.append)
+    worker.response_chunk.connect(sink.append)
+    worker.run()
+    if answer == "search":
+        assert not results and not sink
+        return
+    expected = {"valid": AnswerStatus.STRUCTURALLY_VALIDATED,
+                "translated": AnswerStatus.INVALID_RESPONSE,
+                "off": AnswerStatus.PROVIDER_FAILED}[answer]
+    assert results[0].status == expected, session.requests if session else None
+    assert results[0].provider == "lmstudio"
+    assert bool(sink) is (answer == "valid")
+
+
+@pytest.mark.parametrize("case_index", [0, 1, 2])
+def test_smoke_fixtures_define_a_structural_and_relevance_boundary(qapp, deployment, case_index):
+    from GUI_workers import ChatWorker
+    from lmstudio_generation import LMStudioRouter
+
+    fixtures = json.loads(Path(__file__).with_name("lmstudio_smoke_fixtures.json").read_text(encoding="utf-8"))
+    row = fixtures["cases"][case_index]
+    quote = row["expected_quote"] or row["document"]
+    session = Session(deployment)
+    session.terminal["text"] = json.dumps({"excerpts": [{"alias": 1, "quote": quote}]})
+    history, results, sink = [], [], []
+    settings = {"generation_provider": "lmstudio", "lmstudio_model": MODEL,
+                "system_message": fixtures["system"], "generation_max_output_tokens": 12}
+    worker = ChatWorker(row["query"], settings, [
+        {"collection_id": "synthetic-lmstudio-smoke", "chunk_id": row["chunk"],
+         "file_name": row["id"] + ".txt", "document": row["document"]},
+    ], history, router=LMStudioRouter(deployment, session_factory=session.open))
+    worker.generation_result.connect(results.append)
+    worker.response_chunk.connect(sink.append)
+    worker.run()
+    assert results[0].status is AnswerStatus.STRUCTURALLY_VALIDATED
+    assert results[0].evidence.context_sha256
+    assert results[0].excerpts[0].quote == quote
+    assert len(sink) == 1 and len(history) == 2
+    # A verbatim but irrelevant excerpt would fail the later live smoke's
+    # relevance criterion. The structural validator accepts its exact span.
+    assert (quote == row["expected_quote"]) is (row["id"] != "insufficient")
+
+
+def test_qt_lmstudio_admits_selection_guidance_without_rewriting_evidence(qapp, deployment):
+    from GUI_workers import ChatWorker
+    from lmstudio_generation import LMStudioRouter
+    from rag_prompting import build_numbered_sources, prepare_structural_answer
+
+    fixture = json.loads(Path(__file__).with_name("lmstudio_smoke_fixtures.json").read_text(encoding="utf-8"))
+    row = fixture["cases"][2]
+    sources = [{"collection_id": "synthetic-lmstudio-smoke", "chunk_id": row["chunk"],
+                "file_name": row["id"] + ".txt", "document": row["document"]}]
+    baseline = prepare_structural_answer(fixture["system"], row["query"], build_numbered_sources(sources))
+    session = Session(deployment)
+    session.terminal["text"] = json.dumps({"excerpts": [{"alias": 1, "quote": row["expected_quote"]}]})
+    settings = {"generation_provider": "lmstudio", "lmstudio_model": MODEL,
+                "system_message": fixture["system"], "generation_max_output_tokens": 12}
+    worker = ChatWorker(row["query"], settings, sources, [],
+                        router=LMStudioRouter(deployment, session_factory=session.open))
+    results, sink = [], []
+    worker.generation_result.connect(results.append)
+    worker.response_chunk.connect(sink.append)
+    worker.run()
+
+    assert results[0].status is AnswerStatus.STRUCTURALLY_VALIDATED
+    assert results[0].evidence == baseline.evidence
+    assert results[0].excerpts[0].quote == row["expected_quote"]
+    assert len(sink) == 1
+    assert session.requests == ["inspect", "prepare", "predict"]
+    admitted = session.used[-1]
+    baseline_system, baseline_user = baseline.messages()
+    suffix = baseline_user["content"] + "\n" + MARKER
+    assert admitted.endswith(suffix)
+    admitted_system = admitted.removesuffix(suffix)
+    assert all(part in admitted_system for part in baseline_system["content"].split("\n\n"))
+    assert "self-contained" in admitted_system
+    assert "only the requested words" in admitted_system
+    assert "surrounding attribution" in admitted_system
+
+
+def test_qt_lmstudio_empty_excerpts_keep_evidence_without_publication(qapp, deployment):
+    from GUI_workers import ChatWorker
+    from lmstudio_generation import LMStudioRouter
+
+    session = Session(deployment)
+    session.terminal["text"] = '{"excerpts":[]}'
+    settings = {"generation_provider": "lmstudio", "lmstudio_model": MODEL,
+                "system_message": SYSTEM["content"], "generation_max_output_tokens": 12}
+    history, results, sink = [], [], []
+    worker = ChatWorker("Which color is recorded?", settings, [
+        {"collection_id": "synthetic-lmstudio-smoke", "chunk_id": "inspected",
+         "file_name": "inspected.txt", "document": "Fixture Atlas was inspected on Tuesday."},
+    ], history, router=LMStudioRouter(deployment, session_factory=session.open))
+    worker.generation_result.connect(results.append)
+    worker.response_chunk.connect(sink.append)
+    worker.run()
+
+    assert not results[0].accepted and results[0].evidence
+    assert not sink and not history
