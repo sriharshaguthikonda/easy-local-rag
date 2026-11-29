@@ -203,3 +203,40 @@ def test_pre_rewrite_validation_refuses_unusable_collections(tmp_path):
             raise AssertionError("An incompatible collection reached the rewrite boundary")
         preflight(model)
     ''')
+
+
+def test_selection_rejects_a_retargeted_store_alias(tmp_path):
+    run_synthetic(tmp_path, '''
+        import subprocess
+        from embedding_contract import DEFAULT_EMBEDDING_MODEL
+
+        original, replacement, alias = (root / name for name in ("original", "replacement", "alias"))
+        name = "synthetic_fixture"
+        model = DEFAULT_EMBEDDING_MODEL
+        first = hybrid.open_writer_collection(original, name, model)
+        second = hybrid.open_writer_collection(replacement, name, model)
+
+        def point_to(target):
+            if os.name == "nt":
+                subprocess.run(["cmd.exe", "/d", "/c", "mklink", "/J", str(alias), str(target)], check=True)
+            else:
+                alias.symlink_to(target, target_is_directory=True)
+
+        point_to(original)
+        selected = open_local_collection(alias, name)
+        assert selected.id == first.id
+        selected.validate()
+        if os.name == "nt":
+            alias.rmdir()
+        else:
+            alias.unlink()
+        point_to(replacement)
+        try:
+            selected.validate()
+        except hybrid.ChromaAccessError as error:
+            assert error.code == "changed"
+        else:
+            raise AssertionError("A retargeted alias retained evidence access")
+        assert first.count() == 0 and second.count() == 0
+        assert open_local_collection(alias, name).id == second.id
+    ''')

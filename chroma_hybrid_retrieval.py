@@ -74,6 +74,7 @@ class ChromaSelection:
     tenant: str
     database: str
     file_identity: tuple[int, int]
+    requested_path: str | None = None
 
     def count(self):
         return _run_operation("count", persistent_selection(self))
@@ -134,6 +135,7 @@ def persistent_selection(collection):
     if isinstance(collection, ChromaSelection):
         return {
             "path": collection.path,
+            "requested_path": collection.requested_path,
             "name": collection.name,
             "tenant": collection.tenant,
             "database": collection.database,
@@ -190,13 +192,14 @@ def _read_selection(path, name=None, expected_id=None, expected_file_identity=No
     if isinstance(path, str) and not path.strip():
         raise ChromaAccessError("missing_store")
     try:
-        resolved = canonical_store_path(path)
+        requested_path = str(Path.cwd() / Path(path))
+        resolved = canonical_store_path(requested_path)
     except PermissionError as error:
         raise ChromaAccessError("permission") from error
     except (OSError, RuntimeError, TypeError, ValueError) as error:
         raise ChromaAccessError("unavailable_store") from error
     return {
-        "path": resolved, "name": name, "expected_id": expected_id,
+        "path": resolved, "requested_path": requested_path, "name": name, "expected_id": expected_id,
         "expected_file_identity": expected_file_identity,
     }
 
@@ -219,6 +222,7 @@ def _selection_descriptor(selection, result):
     return ChromaSelection(
         path=selection["path"], name=selection["name"], id=result["id"], tenant=result["tenant"],
         database=result["database"], file_identity=tuple(result["file_identity"]),
+        requested_path=selection["requested_path"],
     )
 
 
@@ -312,11 +316,18 @@ def _validate_schema(database, settings):
             raise ChromaAccessError("incompatible")
 
 
+def _check_store_alias(selection):
+    requested_path = selection.get("requested_path")
+    if requested_path is not None and _read_selection(requested_path)["path"] != selection["path"]:
+        raise ChromaAccessError("changed")
+
+
 def _open_reader_client(selection):
     import chromadb
     from chromadb.config import DEFAULT_DATABASE, DEFAULT_TENANT
     from chromadb.errors import ChromaError
 
+    _check_store_alias(selection)
     database = Path(selection["path"]) / "chroma.sqlite3"
     identity = _database_identity(database)
     expected = selection.get("expected_file_identity")
@@ -334,6 +345,7 @@ def _open_reader_client(selection):
         )
         if _database_identity(database) != identity:
             raise ChromaAccessError("changed")
+        _check_store_alias(selection)
     except PermissionError as error:
         raise ChromaAccessError("permission") from error
     except (ChromaError, OSError, ValueError) as error:
@@ -378,6 +390,7 @@ def _initialize_writer(selection, embedding_model):
     from embedding_contract import open_collection_for_embedding_write
 
     with store_lock(selection["path"]):
+        _check_store_alias(selection)
         client = open_client(selection["path"], create_store=True)
         identity = _database_identity(Path(selection["path"]) / "chroma.sqlite3")
         collection = open_collection_for_embedding_write(client, selection["name"], embedding_model)
