@@ -2,7 +2,7 @@
 
 [Roadmap ledger](README.md)
 
-**Status:** OPEN. The owner approved a one-time maintained Chroma exception on 29 November 2026 after the LM Studio exception completed. The [implementation plan](../superpowers/plans/2026-11-29-issue-007-lazy-chromadb-implementation.md) records the verified gaps and frozen base. A separate activation merge is required.
+**Status:** OPEN. The owner approved a one-time maintained Chroma exception on 29 November 2026 after the LM Studio exception completed. The [implementation plan](../superpowers/plans/2026-11-29-issue-007-lazy-chromadb-implementation.md) records the verified gaps and frozen base. Issue #7 is active in the sole implementation slot under this exception.
 **GitHub:** https://github.com/sriharshaguthikonda/easy-local-rag/issues/7
 **Labels / priority:** `priority:P1`, `type:bug`
 **Dependencies:** The exception covers existing maintained Chroma entry points and depends on #11's verified embedding contract. Full #22/#22B, #2, #25 and migration retain their existing sequence and gates.
