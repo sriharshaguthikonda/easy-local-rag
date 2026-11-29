@@ -43,6 +43,19 @@ requires separate activation, tests-only RED, independent exact-head verificatio
 and separate live smoke approval. Full #22A/#22B and their canonical dependencies
 retain their gates.
 
+## Maintained Chroma LM Studio verification
+
+[PR #80](https://github.com/sriharshaguthikonda/easy-local-rag/pull/80) merged to
+the maintained GUI branch at `05a21269821bae0bf1280d6207361ee882eb9ff5`. The merge
+tree matches verified PR head `283797764f081d9aea648d4a0c5aaff51ea761dd`. The
+independently reviewed product head was `002c3b52ef24eef982ae1a213c51dc51c185a6fc`.
+The final head passed 623 network-denied Python tests, 11 native synthetic Chroma
+cases and 15 SDK wire cases. The approved [live smoke receipt](https://github.com/sriharshaguthikonda/easy-local-rag/blob/283797764f081d9aea648d4a0c5aaff51ea761dd/lmstudio_runtime/Q-20261128-001-results.md)
+records all three passing synthetic PyQt fixtures. The tested runtime supports a
+60,000-token default and a 120,000-token opt-in with full output reservation.
+Production enrolment remains disabled. Full #22, full #27, #2 and migration retain
+their gates.
+
 ## Affected interfaces, files, and artifacts
 
 - Provider adapter interfaces and provider status consumed by #21 `status`/`doctor` and `chat`.
