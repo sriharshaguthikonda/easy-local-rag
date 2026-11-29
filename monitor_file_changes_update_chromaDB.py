@@ -10,7 +10,7 @@ import ollama
 import json
 
 from chroma_hybrid_retrieval import (
-    ChromaAccessError, canonical_store_path, open_writer_collection, persistent_selection, watcher_chunks,
+    ChromaAccessError, open_writer_collection, persistent_selection, watcher_chunks,
 )
 from rag_config import get_optional_path, get_path
 from embedding_contract import DEFAULT_EMBEDDING_MODEL
@@ -42,7 +42,7 @@ file_mod_times = {}
 
 
 collection_name = "html_chunks_text_in_documents"  # Ensure the collection name matches
-STORE_PATH = canonical_store_path("./chroma")
+STORE_PATH = Path.cwd() / "chroma"
 
 
 class FileChangeHandler(FileSystemEventHandler):

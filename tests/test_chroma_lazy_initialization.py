@@ -210,7 +210,7 @@ def test_selection_rejects_a_retargeted_store_alias(tmp_path):
         import subprocess
         from embedding_contract import DEFAULT_EMBEDDING_MODEL
 
-        original, replacement, alias = (root / name for name in ("original", "replacement", "alias"))
+        original, replacement, alias = (root / name for name in ("original", "replacement", "chroma"))
         name = "synthetic_fixture"
         model = DEFAULT_EMBEDDING_MODEL
         first = hybrid.open_writer_collection(original, name, model)
@@ -226,17 +226,30 @@ def test_selection_rejects_a_retargeted_store_alias(tmp_path):
         selected = open_local_collection(alias, name)
         assert selected.id == first.id
         selected.validate()
+        writer_selections = []
+        if os.name == "nt":
+            sys.path.insert(0, os.getcwd())
+            os.chdir(root)
+            import Text_embeddings_to_chromadb_python as csv_writer
+            import monitor_file_changes_update_chromaDB as watcher
+            csv_writer.collection_name = watcher.collection_name = name
+            writer_selections = [
+                csv_writer.init_chromadb(),
+                watcher.FileChangeHandler(root, root / "vault.json")._get_writer_collection(),
+            ]
+            assert all(writer.id == first.id for writer in writer_selections)
         if os.name == "nt":
             alias.rmdir()
         else:
             alias.unlink()
         point_to(replacement)
-        try:
-            selected.validate()
-        except hybrid.ChromaAccessError as error:
-            assert error.code == "changed"
-        else:
-            raise AssertionError("A retargeted alias retained evidence access")
+        for previous in [selected, *writer_selections]:
+            try:
+                previous.validate()
+            except hybrid.ChromaAccessError as error:
+                assert error.code == "changed"
+            else:
+                raise AssertionError("A retargeted alias retained store access")
         assert first.count() == 0 and second.count() == 0
         assert open_local_collection(alias, name).id == second.id
     ''')

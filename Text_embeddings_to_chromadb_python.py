@@ -31,7 +31,7 @@ from tqdm import tqdm
 import winsound
 
 from chroma_hybrid_retrieval import (
-    ChromaAccessError, canonical_store_path, open_selected_writer, open_writer_collection,
+    ChromaAccessError, open_selected_writer, open_writer_collection,
     persistent_selection, store_lock,
 )
 from embedding_contract import (
@@ -46,7 +46,7 @@ from embedding_contract import (
 
 csv_path = "processed_data.csv"
 collection_name = "html_chunks_text_in_documents"
-STORE_PATH = canonical_store_path("./chroma")
+STORE_PATH = Path.cwd() / "chroma"
 
 
 def init_chromadb():
