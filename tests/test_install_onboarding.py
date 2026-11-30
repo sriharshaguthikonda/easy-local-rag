@@ -169,3 +169,44 @@ vault.main()
     assert "punkt_tab" in result.stderr
     assert "EASY_RAG_NLTK_DATA" in result.stderr
     assert not (tmp_path / "vault.json").exists()
+
+
+def test_vault_loads_punkt_from_only_its_configured_directory(tmp_path):
+    asset = tmp_path / "explicit-asset"
+    english = asset / "tokenizers" / "punkt_tab" / "english"
+    english.mkdir(parents=True)
+    for filename in ("collocations.tab", "sent_starters.txt", "ortho_context.tab"):
+        (english / filename).write_text("", encoding="utf-8")
+    (english / "abbrev_types.txt").write_bytes(b"dr\n")
+    code = """
+import os
+from pathlib import Path
+import nltk
+from nltk import pathsec
+from Vault_json_creation_from_HTMLs import _get_sentence_tokenizer
+
+def unexpected_download(*args, **kwargs):
+    raise AssertionError('Vault attempted to download language data')
+
+nltk.download = unexpected_download
+nltk.data.path.clear()
+# Model Linux's shared system temp on hosts with a private one.
+pathsec.is_private_dir = lambda _: False
+pathsec.ENFORCE = True
+assert 'NLTK_DATA' not in os.environ
+tokenizer = _get_sentence_tokenizer()
+assert tokenizer.tokenize('Dr. Example stays together. Next sentence.') == [
+    'Dr. Example stays together.', 'Next sentence.',
+]
+assert nltk.data.path == []
+assert 'NLTK_DATA' not in os.environ
+(Path(os.environ['EASY_RAG_NLTK_DATA']) / 'tokenizers/punkt_tab/english/collocations.tab').unlink()
+try:
+    _get_sentence_tokenizer()
+except RuntimeError as error:
+    assert 'could not load punkt_tab/english' in str(error)
+else:
+    raise AssertionError('Vault accepted an incomplete corpus')
+assert nltk.data.path == []
+"""
+    assert_success(run_python(tmp_path, "-c", code, EASY_RAG_NLTK_DATA=str(asset)))

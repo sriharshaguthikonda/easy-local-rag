@@ -4,6 +4,7 @@ import re
 import sys
 from multiprocessing import Pool, cpu_count
 from pathlib import Path
+from threading import Lock
 from typing import Any
 
 from bs4 import BeautifulSoup
@@ -13,6 +14,9 @@ from dotenv import load_dotenv
 
 from rag_config import get_optional_path
 from vault_store import atomic_write_json, load_vault, merge_vault_entries
+
+
+_PUNKT_LOAD_LOCK = Lock()
 
 
 def _get_sentence_tokenizer() -> Any:
@@ -29,19 +33,28 @@ def _get_sentence_tokenizer() -> Any:
             "Provision tokenizers/punkt_tab/english there."
         )
 
-    try:
-        pointer = nltk.data.find(
-            "tokenizers/punkt_tab/english/", paths=[str(configured)]
-        )
-    except LookupError as error:
+    language_dir = (configured / "tokenizers" / "punkt_tab" / "english").resolve()
+    if not language_dir.is_relative_to(configured) or not language_dir.is_dir():
         raise RuntimeError(
-            f"EASY_RAG_NLTK_DATA={configured} is missing the punkt_tab/english "
-            "asset. Install the local punkt_tab corpus before building the vault."
-        ) from error
+            f"EASY_RAG_NLTK_DATA={configured} must contain the unpacked "
+            "tokenizers/punkt_tab/english directory."
+        )
 
     try:
         from nltk.tokenize.punkt import PunktSentenceTokenizer, load_punkt_params
-        return PunktSentenceTokenizer(load_punkt_params(pointer))
+
+        corpus_path = str(language_dir)
+        # NLTK checks its registered roots again when opening each model file.
+        with _PUNKT_LOAD_LOCK:
+            register = corpus_path not in nltk.data.path
+            if register:
+                nltk.data.path.append(corpus_path)
+            try:
+                params = load_punkt_params(nltk.data.FileSystemPathPointer(corpus_path))
+            finally:
+                if register:
+                    nltk.data.path.remove(corpus_path)
+        return PunktSentenceTokenizer(params)
     except (LookupError, OSError, ValueError) as error:
         raise RuntimeError(
             f"EASY_RAG_NLTK_DATA={configured} could not load punkt_tab/english. "
