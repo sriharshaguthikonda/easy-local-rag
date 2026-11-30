@@ -82,3 +82,37 @@ issue_022_lmstudio:
     verified: documentation
     recheck_after: 2027-02-28
     decision: The serving API manages a separate engine. It does not address the resident LM Studio instance.
+
+# Issue #12 assessed session media transport, native WAV rendering, offline
+# model engines and cloud synthesizers. Public URLs returned HTTP 200.
+issue_012:
+  - name: Streamlit 1.37.1 audio transport
+    url: https://raw.githubusercontent.com/streamlit/streamlit/1.37.1/lib/streamlit/elements/media.py
+    verified: source
+    recheck_after: 2027-05-30
+    decision: Use the native control with a data URL to keep bytes on the owning session's WebSocket.
+  - name: pyttsx3
+    url: https://raw.githubusercontent.com/nateshmbhat/pyttsx3/master/pyttsx3/drivers/sapi5.py
+    verified: live
+    recheck_after: 2027-05-30
+    decision: SAPI5 wrapper locked its output in-process and emitted an empty WAV in a disposable Windows child. Use the native System.Speech assembly and eSpeak instead.
+  - name: gTTS
+    url: https://raw.githubusercontent.com/pndurette/gTTS/main/gtts/tts.py
+    verified: source
+    recheck_after: 2027-05-30
+    decision: Stream synthesis disables server certificate verification. Remove this dependency from the browser speech path.
+  - name: Edge TTS
+    url: https://github.com/rany2/edge-tts/issues/490
+    verified: live
+    recheck_after: 2027-05-30
+    decision: The installed version returned HTTP 403 on a synthetic phrase. Cloud speech is unnecessary for the maintained browser path.
+  - name: Piper
+    url: https://github.com/OHF-Voice/piper1-gpl
+    verified: documentation
+    recheck_after: 2027-05-30
+    decision: Offline neural synthesis requires voice models and a new runtime. Reuse operating-system speech.
+  - name: Kokoro
+    url: https://github.com/hexgrad/kokoro
+    verified: source
+    recheck_after: 2027-05-30
+    decision: The maintained browser needs no model, weight download, GPU or legacy import side effect.
