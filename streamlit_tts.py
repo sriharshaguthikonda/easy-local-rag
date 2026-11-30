@@ -18,6 +18,7 @@ MAX_AUDIO_BYTES = 3_000_000
 SYNTHESIS_SECONDS = 15
 OBSERVER_LEASE_SECONDS = 5
 _POLL_SECONDS = 0.1
+_driver_slots = threading.BoundedSemaphore(4)
 
 # Use literal text and choose a built-in voice. The machine-wide default can
 # point to a third-party engine that starts a service or cannot export WAV.
@@ -115,18 +116,24 @@ def synthesize_local(text, is_current):
         return None
     payload = text.encode("utf-8", errors="replace")
     deadline = time.monotonic() + SYNTHESIS_SECONDS
-    with tempfile.TemporaryDirectory(prefix="easy-rag-speech-") as work:
-        destination = Path(work) / "speech.wav"
-        command, env = _driver_command(destination)
-        if not is_current():
-            return None
-        with subprocess.Popen(
-            command, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-            cwd=work, env=env, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-        ) as process:
-            if not _wait_for_driver(process, payload, destination, deadline, is_current):
+    # Admission limits OS speech processes. Jobs and results remain session-owned.
+    if not _driver_slots.acquire(blocking=False):
+        return None
+    try:
+        with tempfile.TemporaryDirectory(prefix="easy-rag-speech-") as work:
+            destination = Path(work) / "speech.wav"
+            command, env = _driver_command(destination)
+            if not is_current():
                 return None
-        return _read_wave(destination)
+            with subprocess.Popen(
+                command, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                cwd=work, env=env, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            ) as process:
+                if not _wait_for_driver(process, payload, destination, deadline, is_current):
+                    return None
+            return _read_wave(destination)
+    finally:
+        _driver_slots.release()
 
 
 class SpeechWorker:

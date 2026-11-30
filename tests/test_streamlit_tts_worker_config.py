@@ -254,6 +254,27 @@ def test_native_failure_is_local_and_worker_can_restart():
         assert worker.stop(timeout=2)
 
 
+def test_native_driver_capacity_recovers_without_waiting_on_another_session(monkeypatch):
+    import streamlit_tts as speech
+
+    attempts = []
+
+    def unavailable(destination):
+        attempts.append(destination)
+        raise OSError("driver failed")
+
+    slots = threading.BoundedSemaphore(1)
+    monkeypatch.setattr(speech, "_driver_slots", slots, raising=False)
+    monkeypatch.setattr(speech, "_driver_command", unavailable)
+    with slots:
+        assert speech.synthesize_local("synthetic test", lambda: True) is None
+        assert attempts == []
+    for _ in range(2):
+        with pytest.raises(OSError, match="driver failed"):
+            speech.synthesize_local("synthetic test", lambda: True)
+    assert len(attempts) == 2
+
+
 def test_normal_python_exit_allows_the_in_flight_driver_to_be_reaped(tmp_path):
     started = tmp_path / "driver-started"
     script = """
