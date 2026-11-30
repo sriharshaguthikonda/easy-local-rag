@@ -1,5 +1,6 @@
 import importlib
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -40,7 +41,7 @@ def _add(target, ids, documents, vectors, names=None):
     )
 
 
-def _direct(target, monkeypatch, capsys, **options):
+def _direct(target, **options):
     import GUI_direct_search as direct
 
     args = dict(
@@ -51,10 +52,18 @@ def _direct(target, monkeypatch, capsys, **options):
         top_k=2, alpha=1, beta=0, gamma=0, delta=0, mode="hybrid",
         include=["documents", "metadatas", "distances"],
     )
-    monkeypatch.setenv("_DS_ARGS", json.dumps({**args, **options}))
-    capsys.readouterr()
-    exec(compile(direct._SEARCH_SCRIPT, "direct-search-subprocess", "exec"), {})
-    return json.loads(capsys.readouterr().out)["results"]
+    # Run the production search script in a new process, so it cannot reuse
+    # the fixture writer's Chroma system and migration settings.
+    fake_embed = 'import ollama; ollama.embeddings = lambda **_: {"embedding": [1.0, 0.0]}\n'
+    result = subprocess.run(
+        [sys.executable, "-c", fake_embed + direct._SEARCH_SCRIPT],
+        env={**os.environ, "_DS_ARGS": json.dumps({**args, **options})},
+        capture_output=True, text=True, encoding="utf-8", timeout=45,
+    )
+    assert result.returncode == 0, result.stderr
+    response = json.loads(result.stdout)
+    assert "results" in response, response
+    return response["results"]
 
 
 def _backend(monkeypatch, target, name):
@@ -65,10 +74,10 @@ def _backend(monkeypatch, target, name):
     return module
 
 
-def test_same_basename_preserves_both_chunks(store, monkeypatch, capsys):
+def test_same_basename_preserves_both_chunks(store):
     _add(store, ["first", "second"], ["first text", "second text"],
          [[1.0, 0.0], [0.5, 0.5]], ["same.txt", "same.txt"])
-    rows = _direct(store, monkeypatch, capsys)
+    rows = _direct(store)
     assert [row["document"] for row in rows] == ["first text", "second text"]
     assert [(row["collection_id"], row["chunk_id"]) for row in rows] == [
         (str(store.id), "first"), (str(store.id), "second"),
@@ -79,10 +88,10 @@ def test_same_basename_preserves_both_chunks(store, monkeypatch, capsys):
     ]
 
 
-def test_gui_view_filter_applies_before_top_k(store, monkeypatch, capsys):
+def test_gui_view_filter_applies_before_top_k(store):
     _add(store, ["near", "eligible"], ["near text", "other text"],
          [[1.0, 0.0], [0.0, 1.0]], ["near.txt", "Selected.TXT"])
-    rows = _direct(store, monkeypatch, capsys, filter_text="sELECTed", top_k=1)
+    rows = _direct(store, filter_text="sELECTed", top_k=1)
     assert [row["document"] for row in rows] == ["other text"]
 
 

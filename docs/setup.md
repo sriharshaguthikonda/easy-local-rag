@@ -261,15 +261,19 @@ In **ChromaDB**, enter or browse to the same `EASY_RAG_CHROMA_DIR` directory
 client preserves explicit selection and will not silently migrate or create an
 unselected store.
 
-On Ubuntu, the locked PyQt wheel still needs a graphical session and the host's
-Qt runtime libraries. Ubuntu 24.04 x86_64 is an official Qt-supported
-configuration. The xcb platform needs the X11/xcb, xkbcommon, fontconfig,
-freetype, and OpenGL runtime families; headless shells need an X11/Wayland
-display or a separate virtual display for a GUI smoke. See the official
-[Qt for Linux supported configurations](https://doc.qt.io/qt-6/linux.html) and
-[Qt xcb/platform requirements](https://doc.qt.io/qt-6/linux-requirements.html)
-for the distribution-specific package names. Do not install a compiler or
-Torch just to use the locked wheel.
+On Ubuntu 24.04, install the system libraries used by the PyQt5 wheel from
+the [Ubuntu Qt 5 runtime dependencies](https://packages.ubuntu.com/noble/libqt5gui5t64):
+
+```bash
+sudo apt-get update
+sudo apt-get install --no-install-recommends \
+  libegl1 libgl1 libglib2.0-0t64 libfontconfig1 libfreetype6 libx11-xcb1 \
+  libxcb-cursor0 libxcb-icccm4 libxcb-image0 libxcb-keysyms1 libxcb-render-util0 \
+  libxcb-xinerama0 libxcb-xkb1 libxkbcommon-x11-0
+```
+
+Run the desktop client in an X11 session or under XWayland. The application
+also runs in CI using the Qt offscreen and virtual X11 display backends.
 
 ### Streamlit
 
@@ -288,6 +292,21 @@ The Streamlit backend's `--offline-search` terminal remains useful for a
 headless check; the browser flow proves the local UI path. Local speech is an
 optional system capability (Microsoft desktop voice on Windows, `espeak` or
 `espeak-ng` on Linux); it is not required for offline retrieval.
+
+### Optional generation and audio
+
+Use the [request-admission policy](request-admission.md) to configure an
+explicitly reviewed deployment. Groq can receive the query and retrieved
+evidence for answer generation. For local generation, use the separately
+configured Ollama or LM Studio deployment and the matching embedding model.
+The guarded offline commands perform lexical search without any of these
+services.
+
+The terminal flag `--allow-cloud-speech` allows gTTS to send accepted answer
+text to Google's speech service. MP3 decoding and playback need FFmpeg on
+`PATH`. Keep the flag off for local-only use. Streamlit **Enable local speech**
+uses the installed system voice and plays the latest accepted answer through
+the browser. Launch from the checkout so the audio cache guard loads.
 
 ## 6. HTML watcher
 

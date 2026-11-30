@@ -44,7 +44,7 @@ jobs:
         run: |
           sudo apt-get update
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          sudo apt-get install --yes --no-install-recommends libegl1 libgl1 libglib2.0-0t64 espeak-ng
+          sudo apt-get install --yes --no-install-recommends libegl1 libgl1 libglib2.0-0t64 libfontconfig1 libfreetype6 libx11-xcb1 libxcb-cursor0 libxcb-icccm4 libxcb-image0 libxcb-keysyms1 libxcb-render-util0 libxcb-xinerama0 libxcb-xkb1 libxkbcommon-x11-0 xvfb xauth espeak-ng
       - name: Bootstrap pinned uv
         run: python -m pip install --no-cache-dir uv==0.11.25
       - name: Check isolated runtime profiles
@@ -82,3 +82,27 @@ jobs:
         run: |
           $env:PYTHONPATH = Join-Path (Get-Location) 'tests/egress_guard'
           uv run --no-sync python -c 'from streamlit_tts import synthesize_local; wav = synthesize_local("Synthetic setup verification", lambda: True); assert wav and wav[:4] == b"RIFF" and wav[8:12] == b"WAVE"'
+
+      - name: Start the Qt client on a virtual X11 display
+        if: runner.os == 'Linux'
+        run: |
+          $env:QT_QPA_PLATFORM = 'xcb'
+          $env:PYTHONPATH = Join-Path (Get-Location) 'tests/egress_guard'
+          xvfb-run -a uv run --no-sync python -c 'from PyQt5.QtWidgets import QApplication; from rag_gui import RAGChatGUI; app = QApplication([]); window = RAGChatGUI(); window.show(); app.processEvents(); assert app.platformName() == "xcb" and window.isVisible() and window.collection is None; window.close()'
+
+      - name: Verify the vault builder with the documented local asset
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          scratch=$(mktemp -d)
+          mkdir -p "$scratch/nltk-data/tokenizers" "$scratch/source"
+          curl --fail --silent --show-error --location --output "$scratch/punkt_tab.zip" https://raw.githubusercontent.com/nltk/nltk_data/550b6625bcef1f2abff2ff770a5a0d272c9c6b2a/packages/tokenizers/punkt_tab.zip
+          printf '%s  %s\n' e57f64187974277726a3417ca6f181ec5403676c717672eef6a748a7b20e0106 "$scratch/punkt_tab.zip" | sha256sum --check
+          uv run --no-sync python -m zipfile -e "$scratch/punkt_tab.zip" "$scratch/nltk-data/tokenizers"
+          printf '%s\n' '<html><body><p>Synthetic onboarding example. The vault builder reads this sentence.</p></body></html>' > "$scratch/source/example.html"
+          export EASY_RAG_NLTK_DATA="$scratch/nltk-data"
+          export EASY_RAG_VAULT_SOURCE_DIR="$scratch/source"
+          export PYTHONPATH="$GITHUB_WORKSPACE/tests/egress_guard"
+          cd "$scratch"
+          uv run --project "$GITHUB_WORKSPACE" --no-sync python "$GITHUB_WORKSPACE/Vault_json_creation_from_HTMLs.py"
+          uv run --project "$GITHUB_WORKSPACE" --no-sync python -c 'import json; from pathlib import Path; (entry,) = json.loads(Path("vault.json").read_text()); assert "Synthetic onboarding example" in entry["chunks"][0]["text"]'
