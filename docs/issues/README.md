@@ -1,12 +1,13 @@
 # Canonical issue-plan index
 
 This index is the authoritative issue/plan/status index and roadmap ledger for
-the 26 tracked issues:
+the 27 tracked issues:
 [#2](https://github.com/sriharshaguthikonda/easy-local-rag/issues/2) and
 [#5](https://github.com/sriharshaguthikonda/easy-local-rag/issues/5) through
 [#27](https://github.com/sriharshaguthikonda/easy-local-rag/issues/27), plus
-[#37](https://github.com/sriharshaguthikonda/easy-local-rag/issues/37) and
-[#38](https://github.com/sriharshaguthikonda/easy-local-rag/issues/38).
+[#37](https://github.com/sriharshaguthikonda/easy-local-rag/issues/37),
+[#38](https://github.com/sriharshaguthikonda/easy-local-rag/issues/38) and
+[#90](https://github.com/sriharshaguthikonda/easy-local-rag/issues/90).
 Canonical issue files are acceptance contracts, not implementation evidence.
 Authority precedence is: **GitHub issue = live state and human decisions;
 canonical plan = scope, invariants, and closure gates; roadmap ledger =
@@ -42,6 +43,13 @@ for the maintained ChromaDB request boundary at the verified #10/#11 GUI tip.
 The #5 [locked packet](https://github.com/sriharshaguthikonda/easy-local-rag/pull/64) merged before separate activation.
 #5 closed after independent verification and the approved LM Studio smoke.
 #2, full #27, complete #22, #25 and migration retain their gates.
+
+The [owner requested #90 on 2026-11-30](https://github.com/sriharshaguthikonda/easy-local-rag/issues/90#issuecomment-7276335403)
+as the #10 follow-up, after maintained hybrid search exceeded its 90-second
+capture bound on the real 212,592-chunk collection. #90 is a one-time
+maintained Chroma exception sequenced **ahead of #16** while #2 remains open.
+It keeps the #11 contract, the #7 reader guards, the per-store lock and every
+migration gate, and it follows the same packet and separate activation merges.
 
 ## JIT packet policy
 
@@ -79,6 +87,7 @@ unresolved placeholder, implementer choice, or speculative dependency.
 | #7 | closed | The maintained Chroma exception completed through [PR #84](https://github.com/sriharshaguthikonda/easy-local-rag/pull/84) at GUI merge `4efa3674c7f4c49d8d58389116b862f28ae8306e`. The independently verified head passed 664 isolated regression tests. See the [verification receipt](ISSUE-007-lazy-chromadb-init.md#verification-receipt). |
 | #12 | closed | The one-time maintained Streamlit repair completed through [PR #88](https://github.com/sriharshaguthikonda/easy-local-rag/pull/88) at GUI merge `00bcf5d85ec6e881e10364f7501bafc4b1d626a0`. See the [verification receipt](ISSUE-012-streamlit-tts-worker.md#verification-receipt). |
 | #16 | active | [Reviewed maintained Chroma setup packet](https://github.com/sriharshaguthikonda/easy-local-rag/pull/91). Implementation targets maintained GUI head `00bcf5d85ec6e881e10364f7501bafc4b1d626a0`. |
+| #90 | planning | The [#90 packet](../superpowers/plans/2026-11-30-issue-090-persistent-lexical-index-implementation.md) is frozen at the verified #12 GUI merge `00bcf5d85ec6e881e10364f7501bafc4b1d626a0`. A separate activation must merge before product edits. |
 | Active issue | #16 | Production enrolment, full #22, full #27, #2 and migration retain their gates. |
 
 Workers use this lifecycle exactly: `planner packet -> ChatGPT review -> GSD checker ->
@@ -147,6 +156,7 @@ approval, rollback, or scope means a separate packet.
 | #12 | One-time maintained Streamlit speech exception | #22B retains the future client decision | independent session lifecycle and native browser audio verification |
 | #13 | Separate maintained Chroma exception for shared request admission | #22/#27 retain their full gates; #25 governs retirement | Candidate-specific budget and publication regressions |
 | #16 | Secret-safe 16A and owner-authorized reproducible maintained Chroma setup | #21/#22 and #26C govern the PostgreSQL successor | independently verified setup and runnable maintained entry-point evidence |
+| #90 | One-time maintained Chroma exception for the #10 retrieval performance regression | verified retirement remains with #25 | identical results to the request-scoped oracle, measured P1–P6, and independent verification |
 
 ## Tracked issues
 
@@ -158,13 +168,13 @@ approval, rollback, or scope means a separate packet.
 | #7 | P1 bug | **Closed — independently verified through PR #84** | [Lazy Chroma initialization](ISSUE-007-lazy-chromadb-init.md) | The maintained Chroma exception uses the #11 embedding contract. | [Issue #7](https://github.com/sriharshaguthikonda/easy-local-rag/issues/7) |
 | #8 | P1 bug | **Closed — completed** | [Config-driven paths](ISSUE-008-config-driven-paths.md) | Completed independently; #16 retains its documentation scope. | [Issue #8](https://github.com/sriharshaguthikonda/easy-local-rag/issues/8) |
 | #9 | P0 security | **Closed — completed through PR #33 at merge `619365224f6db3770d3369fd84a295589699e513`** | [Conversation import validation](ISSUE-009-validate-conversation-import.md) | Independent small closure completed; imported sessions never restore trusted retrieval state. | [Issue #9](https://github.com/sriharshaguthikonda/easy-local-rag/issues/9) |
-| #10 | P1 performance | **Closed — independently verified through PR #62** | [Full-corpus BM25](ISSUE-010-full-corpus-bm25.md) | One-time Chroma exception after verified #11. Migration and #2 retain their existing gates. | [Issue #10](https://github.com/sriharshaguthikonda/easy-local-rag/issues/10) |
+| #10 | P1 performance | **Closed — independently verified through PR #62** | [Full-corpus BM25](ISSUE-010-full-corpus-bm25.md) | One-time Chroma exception after verified #11. Migration and #2 retain their existing gates. The per-query index cost on a real corpus is tracked as #90. | [Issue #10](https://github.com/sriharshaguthikonda/easy-local-rag/issues/10) |
 | #11 | P1 bug | **Closed — independently verified through PR #58** | [Embedding-model contract](ISSUE-011-embedding-model-match.md) | The #11 prerequisite for #10 is satisfied. Migration provenance remains gated under #19/#20. | [Issue #11](https://github.com/sriharshaguthikonda/easy-local-rag/issues/11) |
 | #12 | P1 bug | **Closed — independently verified through PR #88** | [Streamlit TTS worker](ISSUE-012-streamlit-tts-worker.md) | One-time maintained Streamlit exception. Full #22/#22B still governs future clients. | [Issue #12](https://github.com/sriharshaguthikonda/easy-local-rag/issues/12) |
 | #13 | P1 bug | **Closed — independently verified through PR #76** | [Request admission](ISSUE-013-tiktoken-counter.md) | One-time maintained Chroma exception. The full #22/#27 sequence retains its existing gates. | [Issue #13](https://github.com/sriharshaguthikonda/easy-local-rag/issues/13) |
 | #14 | P1 enhancement | **Closed — duplicate/superseded** | [Inline citations](ISSUE-014-inline-citations.md) | Retained as closure evidence; #27 owns citation-resolution validation and abstention. | [Issue #14](https://github.com/sriharshaguthikonda/easy-local-rag/issues/14) |
 | #15 | P0 bug | **Closed — completed through PR #36** | [Atomic vault write](ISSUE-015-atomic-vault-write.md) | PR #36 merged into the GUI branch as `88d0758ce1ffe6d61dd3ed99c0c5558e1bb8f205`; #20A later replaces production append behavior with deterministic atomic packages. | [Issue #15](https://github.com/sriharshaguthikonda/easy-local-rag/issues/15) |
-| #16 | P1 developer experience | Open — one-time maintained Chroma setup packet | [Setup and dependency docs](ISSUE-016-dx-setup-docs.md) | #2A permits secret-safe setup. The current Chroma application has its own setup gate. #21/#22 and #26C still govern the successor. | [Issue #16](https://github.com/sriharshaguthikonda/easy-local-rag/issues/16) |
+| #16 | P1 developer experience | Open — one-time maintained Chroma setup packet | [Setup and dependency docs](ISSUE-016-dx-setup-docs.md) | #90 is sequenced first. #2A permits secret-safe setup. The current Chroma application has its own setup gate. #21/#22 and #26C still govern the successor. | [Issue #16](https://github.com/sriharshaguthikonda/easy-local-rag/issues/16) |
 | #17 | P0 enhancement | Open — canonical parent epic | [PostgreSQL consolidation](ISSUE-017-postgres-consolidation.md) | Governs the full required execution order and the #18-#27 closure gates. | [Issue #17](https://github.com/sriharshaguthikonda/easy-local-rag/issues/17) |
 | #18 | P0 security | Open — current inventory handed to #26B | [Branch and PR inventory](ISSUE-018-branch-pr-inventory.md) | After #2 containment; before early #26, #19, and any branch/PR deletion; docs-only publication only and no ref changes. | [Issue #18](https://github.com/sriharshaguthikonda/easy-local-rag/issues/18) |
 | #19 | P0 todo | Open — first migration implementation | [Chroma audit and export](ISSUE-019-chroma-audit-export.md) | #19A audit then #19B export follow #18's inventory/proposed disposition, #26A, separately approved #26B evidence, and #2 closure. | [Issue #19](https://github.com/sriharshaguthikonda/easy-local-rag/issues/19) |
@@ -178,6 +188,7 @@ approval, rollback, or scope means a separate packet.
 | #27 | P0 security | Open — answer-safety gate | [Grounded answers](ISSUE-027-grounded-answers.md) | Extends #5/#13 and owns structured validation associated with closed duplicate #14; after #24 and #21B/#22B, before #25. | [Issue #27](https://github.com/sriharshaguthikonda/easy-local-rag/issues/27) |
 | #37 | P1 developer experience | Closed — completed | [Ledger synchronization](ISSUE-037-ledger-sync.md) | Validator shipped through [PR #41](https://github.com/sriharshaguthikonda/easy-local-rag/pull/41). | [Issue #37](https://github.com/sriharshaguthikonda/easy-local-rag/issues/37) |
 | #38 | P0 bug | Closed — completed | [Streamlit evidence contract](ISSUE-038-streamlit-evidence-contract.md) | GUI implementation merged through [PR #42](https://github.com/sriharshaguthikonda/easy-local-rag/pull/42). | [Issue #38](https://github.com/sriharshaguthikonda/easy-local-rag/issues/38) |
+| #90 | P0 performance | Open — packet frozen, activation pending | [Persistent lexical index](ISSUE-090-persistent-lexical-index.md) | One-time Chroma exception sequenced ahead of #16. The #10 per-query index cost is tracked here; #11, #7, the store lock and migration gates stay in force. | [Issue #90](https://github.com/sriharshaguthikonda/easy-local-rag/issues/90) |
 
 ## Gate discipline
 

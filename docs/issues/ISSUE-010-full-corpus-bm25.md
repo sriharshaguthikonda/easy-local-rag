@@ -5,7 +5,7 @@
 **Status:** CLOSED — independently verified and merged in PR #62.
 **GitHub:** https://github.com/sriharshaguthikonda/easy-local-rag/issues/10
 **Labels / priority:** `priority:P1`, `type:perf`
-**Dependencies:** [Owner approval](https://github.com/sriharshaguthikonda/easy-local-rag/issues/10#issuecomment-7200914319). The maintained GUI base includes independently verified #11. #2 remains open with its existing gate. PostgreSQL migration keeps its existing sequence.
+**Dependencies:** [Owner approval](https://github.com/sriharshaguthikonda/easy-local-rag/issues/10#issuecomment-7200914319). The maintained GUI base includes independently verified #11. #2 remains open with its existing gate. PostgreSQL migration keeps its existing sequence. The per-query index cost measured later on a real corpus is tracked as [#90](ISSUE-090-persistent-lexical-index.md).
 
 ## Acceptance
 

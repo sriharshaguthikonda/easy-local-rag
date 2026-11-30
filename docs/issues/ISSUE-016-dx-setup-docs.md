@@ -6,7 +6,7 @@
 **Packet:** [Maintained Chroma installation](../superpowers/plans/2026-12-01-issue-016-maintained-install-implementation.md).
 **GitHub:** https://github.com/sriharshaguthikonda/easy-local-rag/issues/16
 **Labels / priority:** `priority:P1`, `type:dx`
-**Dependencies:** #2A source containment permits secret-safe setup. The owner authorized a one-time 16B setup and verification slice for the current maintained Chroma application after #12 closed. The PostgreSQL successor still freezes its own entry points and dependencies through #21/#22 and #26C. No production enrolment or migration handoff is included.
+[#90](ISSUE-090-persistent-lexical-index.md) is sequenced first by the owner's request. **Dependencies:** #2A source containment permits secret-safe setup. The owner authorized a one-time 16B setup and verification slice for the current maintained Chroma application after #12 closed. The PostgreSQL successor still freezes its own entry points and dependencies through #21/#22 and #26C. No production enrolment or migration handoff is included.
 
 ## Implementation slices
 
