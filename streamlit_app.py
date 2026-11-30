@@ -772,28 +772,17 @@ def main():
             # Search within sources
             source_search = st.text_input("Search Sources")
 
-        # Active Sources
         with st.sidebar.expander("Active Sources", expanded=True):
-            # ...existing source display code...
+            for source in st.session_state.current_sources:
+                source_key = f"{source.get('collection_id')}_{source.get('chunk_id')}_{source['citation_id']}"
+                st.text(source["file_name"])
+                tags = st.text_input("Tags", key=f"source_tags_{source_key}")
+                if st.button("Save Tags", key=f"save_source_tags_{source_key}"):
+                    st.session_state.tags[source["file_name"]] = tags.split(",")
 
-            # Add source tagging
-            if st.session_state.current_sources:
-                for source in st.session_state.current_sources:
-                    # ... existing source display ...
-                    with st.expander("Source Actions"):
-                        # Add tags
-                        st.text(source["file_name"])
-                        tags = st.text_input(
-                            "Tags",
-                            key=f"source_tags_{source.get('collection_id')}_{source.get('chunk_id')}_{source['citation_id']}",
-                        )
-                        if st.button("Save Tags"):
-                            st.session_state.tags[source["file_name"]] = tags.split(",")
-
-                        # Mark as favorite
-                        if st.button("⭐ Favorite"):
-                            if source not in st.session_state.favorite_responses:
-                                st.session_state.favorite_responses.append(source)
+                if st.button("⭐ Favorite", key=f"favorite_source_{source_key}"):
+                    if source not in st.session_state.favorite_responses:
+                        st.session_state.favorite_responses.append(source)
 
     with main_col:
         st.title("RAG Chat Assistant 🤖")

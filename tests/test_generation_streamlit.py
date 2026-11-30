@@ -3,7 +3,7 @@ import json
 import socket
 import sys
 import threading
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
 from functools import lru_cache
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
@@ -57,16 +57,28 @@ class Display:
         self.warnings.append(message)
 
     def setup_main(self, provider, prompt=None):
+        inside_expander = False
+
+        @contextmanager
+        def expander(*args, **kwargs):
+            nonlocal inside_expander
+            assert not inside_expander, "Streamlit 1.37 rejects nested expanders"
+            inside_expander = True
+            try:
+                yield
+            finally:
+                inside_expander = False
+
         self.sidebar = nullcontext()
         self.sidebar.title = lambda *args, **kwargs: None
-        self.sidebar.expander = lambda *args, **kwargs: nullcontext()
+        self.sidebar.expander = expander
         self.columns = lambda widths: tuple(nullcontext() for _ in widths)
         self.selectbox = lambda label, choices, **kwargs: (
             provider if label == "Provider / mode" else choices[0]
         )
         self.chat_input = lambda *args, **kwargs: prompt
         self.chat_message = lambda *args, **kwargs: nullcontext()
-        self.expander = lambda *args, **kwargs: nullcontext()
+        self.expander = expander
         self.slider = lambda label, minimum, maximum, default, **kwargs: default
         for name in ("title", "text_area", "multiselect", "date_input", "text_input",
                      "button", "metric", "file_uploader", "image"):
