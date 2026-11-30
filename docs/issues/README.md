@@ -77,8 +77,8 @@ unresolved placeholder, implementer choice, or speculative dependency.
 | #13 | closed | The one-time maintained Chroma exception completed through [PR #76](https://github.com/sriharshaguthikonda/easy-local-rag/pull/76) at GUI merge 435e8f1d7f0212549ab566f5b4c402fadad1d564. The independently reviewed head cea1421796f20cf369dc9a5830d52396e9cf747e passed 534 network-denied tests and 11 native synthetic Chroma cases. See the [verification receipt](ISSUE-013-tiktoken-counter.md#verification-receipt). |
 | #22 LM Studio (maintained Chroma) | complete | [PR #80](https://github.com/sriharshaguthikonda/easy-local-rag/pull/80) merged to the maintained GUI branch at `05a21269821bae0bf1280d6207361ee882eb9ff5`. See the [verification receipt](ISSUE-022-provider-modes.md#maintained-chroma-lm-studio-verification). |
 | #7 | closed | The maintained Chroma exception completed through [PR #84](https://github.com/sriharshaguthikonda/easy-local-rag/pull/84) at GUI merge `4efa3674c7f4c49d8d58389116b862f28ae8306e`. The independently verified head passed 664 isolated regression tests. See the [verification receipt](ISSUE-007-lazy-chromadb-init.md#verification-receipt). |
-| #12 | planning | [Maintained Streamlit speech packet](../superpowers/plans/2026-11-30-issue-012-streamlit-tts-implementation.md). Separate activation before implementation. |
-| Active issue | none | Production enrolment, full #22, full #27, #2 and migration retain their gates. |
+| #12 | active | [Reviewed maintained Streamlit speech packet](https://github.com/sriharshaguthikonda/easy-local-rag/pull/86). Target is the #7 GUI merge. |
+| Active issue | #12 | Production enrolment, full #22, full #27, #2 and migration retain their gates. |
 
 Workers use this lifecycle exactly: `planner packet -> ChatGPT review -> GSD checker ->
 corrector -> docs merge -> separate activation PR merge -> implementer initial TDD commit -> code-review agent ->
