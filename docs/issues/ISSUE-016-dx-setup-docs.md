@@ -2,10 +2,11 @@
 
 [Roadmap ledger](README.md)
 
-**Status:** OPEN — setup documentation and dependency inventory need a fresh-environment proof.
+**Status:** OPEN — maintained Chroma setup packet in planning.
+**Packet:** [Maintained Chroma installation](../superpowers/plans/2026-12-01-issue-016-maintained-install-implementation.md).
 **GitHub:** https://github.com/sriharshaguthikonda/easy-local-rag/issues/16
 **Labels / priority:** `priority:P1`, `type:dx`
-**Dependencies:** [#90](ISSUE-090-persistent-lexical-index.md) is sequenced first. 16A proceeds via #2A safe environment setup; 16B proceeds via #26C after #21/#22 freeze supported entry points. #8 path variables and #13's shipped `tiktoken` apply only where those paths remain supported.
+[#90](ISSUE-090-persistent-lexical-index.md) is sequenced first by the owner's request. **Dependencies:** #2A source containment permits secret-safe setup. The owner authorized a one-time 16B setup and verification slice for the current maintained Chroma application after #12 closed. The PostgreSQL successor still freezes its own entry points and dependencies through #21/#22 and #26C. No production enrolment or migration handoff is included.
 
 ## Implementation slices
 
@@ -16,44 +17,16 @@
 
 ### 16B — maintained dependency and entry-point surface
 
-1. After #21/#22 settle the maintained clients/providers, map only supported CLI, email, Streamlit, PyQt, ingest, monitor, vault, and Chroma viewer entry points in `README.md` / `AGENTS.md`; mark retired paths unsupported.
-2. Rebuild direct runtime requirements from imports of maintained paths, place test-only tools in `requirements-dev.txt`, then validate in a fresh virtual environment.
+1. Map the actual maintained Chroma terminals, Streamlit, PyQt, CSV importer, HTML watcher and standalone vault utility in `README.md` and `AGENTS.md`. Classify historical email, viewer, and migration scripts and route applicable workflows to the maintained clients.
+2. Declare direct dependencies from actual imports. Commit a cross-platform lock with transitive versions and artifact hashes. Separate optional client and ingestion dependencies from developer tools and verify fresh Windows and Linux CPython 3.11 environments.
 
-## Affected interfaces, files, and artifacts
+## Affected interfaces and verification
 
-- `requirements.txt`, `requirements-dev.txt`, `README.md`, `AGENTS.md`, `.env.example`, `.gitignore`.
-- Setup contract: documented PowerShell venv install and chosen entry point work without relying on local caches.
+See the [packet](../superpowers/plans/2026-12-01-issue-016-maintained-install-implementation.md) for the checkout, dependency, runtime and review commands. The fresh-clone evidence must exercise the documented install and maintained entry points against disposable synthetic inputs. Record which optional systems were exercised and check the supported branch for tracked runtime artifacts. Never publish secrets, local Chroma, vault output, or bytecode.
 
-## Concrete actions
+## Closure gate and rollback
 
-- Do not dump an entire local `pip freeze`; retain direct dependencies with compatible bounds and include `tiktoken` only with its shipped use.
-- Never place secrets, local Chroma, vault output, or bytecode in setup artifacts.
-- Cross-check every tracked Python entry point against the documentation.
-
-## Verification
-
-16A:
-
-```powershell
-git check-ignore .env
-git grep -n -I -E '(api[_-]?key|token|secret)[[:space:]]*=[[:space:]]*[^<${]' -- .env.example README.md
-python -m venv .venv-setup-smoke
-```
-
-16B:
-
-```powershell
-python -m pip install -r requirements.txt --dry-run
-python -m pytest tests -q
-python -m py_compile localrag.py streamlit_app.py rag_gui.py monitor_file_changes_update_chromaDB.py Text_embeddings_to_chromadb_python.py
-```
-
-Manual: create a fresh venv, install runtime plus dev requirements, run the listed tests and compile checks.
-
-## Closure gate, rollback, and commit boundary
-
-- **16A gate:** `.env` is ignored, `.env.example` contains placeholders only, the rotation warning and bootstrap are documented, and no secret/generated artifact is staged.
-- **16B maintained-path gate:** after #21/#22, a clean venv installs declared dependencies, maintained entry points and environment variables are accurately mapped, and their compile/tests pass.
-- **16B retirement gate (mutually exclusive per entry point):** an unmaintained path is explicitly unsupported in docs, absent from the supported setup commands, and has a named maintained replacement with runnable evidence.
-- **Rollback constraints:** never weaken `.env` ignore or secret guidance. Revert 16B dependency/doc mapping independently without removing 16A; never replace curated requirements with a machine-specific freeze.
-- **Commits:** 16A `docs(#16): add secret-safe contributor setup`; 16B `chore(#16): document maintained setup and requirements`.
+- **16A:** Git ignores local credential files. The checked-in example has placeholders and maps to the documented secret-safe bootstrap. Current history remediation status is linked through #2.
+- **16B maintained Chroma:** Fresh locked installs, dependency consistency, the full regression suite, native synthetic ingestion and offline runtime evidence on declared platforms, and accurate configuration and support documentation.
+- **Unmaintained entry points:** Mark explicitly unsupported. Name the corresponding maintained path wherever one exists. Legacy surfaces without equivalents remain outside the supported setup.
+- Revert setup and dependency changes independently of local state. Keep the #2 security controls and #26 consolidation hygiene sequence.
