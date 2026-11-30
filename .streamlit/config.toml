@@ -1,0 +1,3 @@
+[global]
+# Keep the bounded audio messages below Streamlit's shared HTTP message cache.
+minCachedMessageSize = 4100000

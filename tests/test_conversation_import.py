@@ -310,7 +310,9 @@ def test_streamlit_uploader_wiring_ast() -> None:
     assert call.keywords == []
     assert len(call.args) == 4
     assert isinstance(call.args[0], ast.Name) and call.args[0].id == "uploaded_file"
-    assert [ast.unparse(arg) for arg in call.args[1:]] == ["st.session_state", "st.warning", "st.success"]
+    assert [ast.unparse(arg) for arg in call.args[1:]] == [
+        "st.session_state", "st.warning", "_conversation_import_completed",
+    ]
 
 
 def test_uploaded_handler_reads_bytes_applies_valid_data_and_warns_rejection() -> None:

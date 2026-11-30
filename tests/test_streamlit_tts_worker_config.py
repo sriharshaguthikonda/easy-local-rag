@@ -1,6 +1,9 @@
+import subprocess
 import sys
 import threading
 import time
+import wave
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -36,6 +39,31 @@ def test_worker_is_reused_only_in_the_owning_session(load_streamlit_app):
             first["worker"].join(2)
         else:
             first.stop(timeout=2)
+
+
+@pytest.mark.parametrize("cache_threshold", [10_000, None, 4_100_000])
+def test_answer_audio_uses_only_an_uncached_websocket(load_streamlit_app, cache_threshold):
+    from streamlit_tts import SpeechResult
+
+    app, display = load_streamlit_app
+    calls = []
+
+    def option(name):
+        assert name == "global.minCachedMessageSize"
+        if cache_threshold is None:
+            raise RuntimeError("unknown option")
+        return cache_threshold
+
+    display.get_option = option
+    display.audio = lambda url, **options: calls.append((url, options))
+    display.session_state.speech_worker = SimpleNamespace(
+        result=lambda: SpeechResult("ready", b"RIFF"), stop=lambda: calls.append("stop"),
+    )
+    display.session_state.allow_local_speech = True
+    app._render_speech()
+
+    expected = [("data:audio/wav;base64,UklGRg==", {"autoplay": False})]
+    assert calls == (expected if cache_threshold == 4_100_000 else ["stop"])
 
 
 @pytest.mark.parametrize(
@@ -169,7 +197,14 @@ def test_child_receives_literal_stdin_and_reaps_on_expiry(tmp_path, monkeypatch,
     import streamlit_tts as speech
 
     output_files = []
+    children = []
     child_started = tmp_path / "child-received-stdin"
+    spawn = speech.subprocess.Popen
+
+    def record_child(*args, **kwargs):
+        child = spawn(*args, **kwargs)
+        children.append(child)
+        return child
 
     def command(path):
         output_files.append(path)
@@ -183,6 +218,7 @@ def test_child_receives_literal_stdin_and_reaps_on_expiry(tmp_path, monkeypatch,
         return [sys.executable, "-c", script, str(path), str(child_started)], None
 
     monkeypatch.setattr(speech, "_driver_command", command)
+    monkeypatch.setattr(speech.subprocess, "Popen", record_child)
     monkeypatch.setattr(speech, "SYNTHESIS_SECONDS", 1.5 if expiry == "deadline" else 10)
     worker = speech.SpeechWorker(lease_seconds=1.5 if expiry == "lease" else 5)
     try:
@@ -192,6 +228,7 @@ def test_child_receives_literal_stdin_and_reaps_on_expiry(tmp_path, monkeypatch,
         wait_for(lambda: worker.result().status == "unavailable")
         assert child_started.exists()
         assert len(output_files) == 1
+        assert len(children) == 1 and children[0].poll() is not None
         assert not output_files[0].parent.exists()
     finally:
         assert worker.stop(timeout=2)
@@ -215,3 +252,48 @@ def test_native_failure_is_local_and_worker_can_restart():
         assert worker.result().audio == b"new audio"
     finally:
         assert worker.stop(timeout=2)
+
+
+def test_normal_python_exit_allows_the_in_flight_driver_to_be_reaped(tmp_path):
+    started = tmp_path / "driver-started"
+    script = """
+import sys
+import time
+from pathlib import Path
+import streamlit_tts as speech
+
+started = Path(sys.argv[1])
+
+def driver(output):
+    code = (
+        'import pathlib, sys, time; '
+        'pathlib.Path(sys.argv[1]).write_text(sys.argv[2]); time.sleep(8)'
+    )
+    return [sys.executable, '-c', code, str(started), str(output)], None
+
+speech._driver_command = driver
+worker = speech.SpeechWorker(lease_seconds=1.2)
+worker.submit('synthetic utterance')
+deadline = time.monotonic() + 3
+while not started.exists() and time.monotonic() < deadline:
+    time.sleep(0.01)
+assert started.is_file()
+"""
+    subprocess.run([sys.executable, "-c", script, str(started)], check=True, timeout=6)
+    destination = started.read_text()
+    assert destination and not Path(destination).parent.exists()
+
+
+@pytest.mark.parametrize(("width", "silence", "audible"), [(1, b"\x80", b"\x7f"), (2, b"\x00\x00", b"\x00\x01")])
+def test_wave_validation_rejects_silent_output(tmp_path, width, silence, audible):
+    from streamlit_tts import _read_wave
+
+    output = tmp_path / "speech.wav"
+    for sample, expected in ((silence, None), (audible, True)):
+        with wave.open(str(output), "wb") as clip:
+            clip.setparams((1, width, 8000, 0, "NONE", "not compressed"))
+            clip.writeframes(sample * 32)
+        if expected is None:
+            assert _read_wave(output) is None
+        else:
+            assert _read_wave(output) == output.read_bytes()

@@ -78,6 +78,7 @@ class Display:
         )
         self.chat_input = lambda *args, **kwargs: prompt
         self.chat_message = lambda *args, **kwargs: nullcontext()
+        self.container = nullcontext
         self.expander = expander
         self.slider = lambda label, minimum, maximum, default, **kwargs: default
         for name in ("title", "text_area", "multiselect", "date_input", "text_input",
@@ -99,7 +100,7 @@ def load_streamlit_app(monkeypatch):
 
 
 @pytest.mark.parametrize("legacy_default", [False, True])
-def test_streamlit_requires_explicit_cloud_speech_consent(load_streamlit_app, monkeypatch, legacy_default):
+def test_streamlit_requires_fresh_local_speech_consent(load_streamlit_app, monkeypatch, legacy_default):
     app, display = load_streamlit_app
     display.session_state.pop("tts_enabled")
     if legacy_default:

@@ -94,9 +94,16 @@ def _read_wave(destination):
     if len(audio) > MAX_AUDIO_BYTES:
         return None
     with wave.open(io.BytesIO(audio), "rb") as clip:
-        frame_size = clip.getsampwidth() * clip.getnchannels()
+        sample_width = clip.getsampwidth()
+        frame_size = sample_width * clip.getnchannels()
         expected = clip.getnframes() * frame_size
-        if not expected or expected > len(audio) or len(clip.readframes(clip.getnframes())) != expected:
+        if not expected or expected > len(audio):
+            return None
+        frames = clip.readframes(clip.getnframes())
+        if len(frames) != expected:
+            return None
+        silent = frames.count(128) == expected if sample_width == 1 else not any(frames)
+        if silent:
             return None
     return audio
 
@@ -145,7 +152,8 @@ class SpeechWorker:
             self._lease = time.monotonic() + self._lease_seconds
             self._result = SpeechResult("pending")
             if self._thread is None:
-                worker = threading.Thread(target=self._run, daemon=True, name="streamlit-speech")
+                # Let bounded synthesis reap its child on orderly interpreter exit.
+                worker = threading.Thread(target=self._run, daemon=False, name="streamlit-speech")
                 try:
                     worker.start()
                 except RuntimeError:

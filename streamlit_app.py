@@ -18,7 +18,7 @@ from generation_models import GenerationError, _cancel_requested, groq_router, o
 from chroma_hybrid_retrieval import ChromaAccessError, ChromaSelection
 from embedding_contract import EmbeddingContractError
 from offline_search import open_local_collection, reader_error_message, search_documents
-from streamlit_tts import MAX_SPEECH_CHARS, SpeechWorker
+from streamlit_tts import MAX_AUDIO_BYTES, MAX_SPEECH_CHARS, SpeechWorker
 from rag_prompting import (
     AnswerPreparationError,
     AnswerResult,
@@ -33,6 +33,7 @@ from rag_prompting import (
 
 DEFAULT_MODELS = {"groq": "llama-3.3-70b-versatile", "ollama": "phi-3"}
 GENERATION_LABELS = {"groq": "Groq", "ollama": "Ollama", "offline": "Offline search"}
+_SPEECH_CACHE_THRESHOLD = 4 * ((MAX_AUDIO_BYTES + 2) // 3) + 100_000
 
 
 def _require_rag_backend():
@@ -103,31 +104,38 @@ def _stop_speech():
         worker.stop()
 
 
-def _speech_observer_impl():
-    worker = st.session_state.get("speech_worker")
-    if worker is None or not st.session_state.get("allow_local_speech"):
-        return
-    speech = worker.result()
-    if speech is not None and speech.status != "pending":
-        st.rerun()
-    elif speech is not None:
-        st.caption("Preparing local audio…")
+def _conversation_import_completed(message):
+    _stop_speech()
+    st.success(message)
+
+
+def _speech_transport_available():
+    try:
+        return int(st.get_option("global.minCachedMessageSize")) >= _SPEECH_CACHE_THRESHOLD
+    except (RuntimeError, TypeError, ValueError, OverflowError):
+        return False
 
 
 def _render_speech():
     worker = st.session_state.get("speech_worker")
     if worker is None or not st.session_state.get("allow_local_speech"):
         return
+    if not _speech_transport_available():
+        worker.stop()
+        return
     speech = worker.result()
     if speech is None:
         return
     if speech.status == "pending":
-        _speech_observer()
+        st.caption("Preparing local audio…")
+    elif st.session_state.get("speech_polling"):
+        st.session_state.speech_polling = False
+        st.rerun()
     elif speech.audio:
         st.caption("Latest answer audio")
         encoded = base64.b64encode(speech.audio).decode("ascii")
-        # A data URL goes to this session over its WebSocket. Passing bytes
-        # would register the answer audio in Streamlit's shared HTTP store.
+        # With the cache guard above, the data URL travels only in this session's
+        # WebSocket. A byte payload would use Streamlit's shared HTTP media store.
         st.audio("data:audio/wav;base64," + encoded, autoplay=False)
     else:
         st.caption("Local audio is unavailable. Check the system speech engine and try a new answer.")
@@ -593,15 +601,28 @@ def _generation_observer_impl():
             rerun()
 
 
+def _background_observer_impl():
+    if _active_generation_job() is not None:
+        with st.chat_message("assistant"):
+            _generation_observer_impl()
+    _render_speech()
+
+
 _fragment = getattr(st, "fragment", None)
-_generation_observer = (
-    _fragment(run_every=0.25)(_generation_observer_impl)
-    if _fragment is not None else _generation_observer_impl
-)
-_speech_observer = (
-    _fragment(run_every=0.25)(_speech_observer_impl)
-    if _fragment is not None else _speech_observer_impl
-)
+_background_idle = _fragment()(_background_observer_impl) if _fragment else _background_observer_impl
+_background_poll = _fragment(run_every=0.25)(_background_observer_impl) if _fragment else _background_idle
+
+
+def _observe_background():
+    worker = st.session_state.get("speech_worker")
+    speech = worker.result() if worker is not None and st.session_state.get("allow_local_speech") else None
+    st.session_state.speech_polling = speech is not None and speech.status == "pending"
+    # Keep the same fragment ID and container on every run. A timer callback
+    # already queued before a full rerun still has a registered fragment.
+    if _active_generation_job() is not None or st.session_state.speech_polling:
+        _background_poll()
+    else:
+        _background_idle()
 
 
 def _offline_sources(query):
@@ -748,14 +769,47 @@ def main():
 
         allow_speech = False
         if provider == "groq":
+            private_audio = _speech_transport_available()
             allow_speech = st.toggle(
-                "Enable local speech", key="enable_local_speech_widget",
+                "Enable local speech", key="enable_local_speech_widget", disabled=not private_audio,
                 help=f"Prepare the first {MAX_SPEECH_CHARS} characters of each accepted answer "
                      "using the system speech engine. Play the audio in this browser.",
             )
+            allow_speech = allow_speech and private_audio
+            if not private_audio:
+                st.caption("Run Streamlit from the checkout root to enable private audio delivery.")
         st.session_state.allow_local_speech = allow_speech
         if not allow_speech:
             _stop_speech()
+
+    # Export/Import Conversations
+    with st.sidebar.expander("Conversation Management"):
+        if st.button("Export Conversation"):
+            conversation_data = {
+                # Keep the fixed two-field conversation import format.
+                "history": [
+                    {"role": turn["role"], "content": turn["content"]}
+                    for turn in st.session_state.conversation_history
+                ],
+                "sources": st.session_state.current_sources,
+                "tags": st.session_state.tags,
+                "favorites": st.session_state.favorite_responses,
+            }
+            st.download_button(
+                "Download Conversation",
+                data=json.dumps(conversation_data),
+                file_name="conversation_export.json",
+            )
+
+        uploaded_file = st.file_uploader(
+            "Import Conversation", disabled=active_job is not None
+        )
+        if active_job is not None:
+            uploaded_file = None
+        if uploaded_file:
+            apply_uploaded_conversation(
+                uploaded_file, st.session_state, st.warning, _conversation_import_completed
+            )
 
     # Now handle the column content
     with sources_col:
@@ -786,6 +840,11 @@ def main():
 
     with main_col:
         st.title("RAG Chat Assistant 🤖")
+        chat_area = st.container()
+        background_area = st.container()
+        source_area = st.container()
+
+    with chat_area:
         if active_job is None and st.session_state.get("last_generation_error"):
             st.error(st.session_state.last_generation_error)
             st.session_state.last_generation_error = None
@@ -840,17 +899,14 @@ def main():
                 except Exception as error:
                     with st.chat_message("assistant"):
                         st.error(reader_error_message(error))
-                else:
-                    with st.chat_message("assistant"):
-                        _generation_observer()
         elif active_job is not None:
             with st.chat_message("user"):
                 st.text(active_job.question)
-            with st.chat_message("assistant"):
-                _generation_observer()
 
-        _render_speech()
+    with background_area:
+        _observe_background()
 
+    with source_area:
         if metadata:
             st.session_state.current_sources = metadata
             st.session_state.current_citations = []
@@ -901,36 +957,6 @@ def main():
         - `Ctrl+B` : Toggle source sidebar
         - `Esc` : Clear current input
         """)
-
-    # Export/Import Conversations
-    with st.sidebar.expander("Conversation Management"):
-        if st.button("Export Conversation"):
-            conversation_data = {
-                # Keep the fixed two-field conversation import format.
-                "history": [
-                    {"role": turn["role"], "content": turn["content"]}
-                    for turn in st.session_state.conversation_history
-                ],
-                "sources": st.session_state.current_sources,
-                "tags": st.session_state.tags,
-                "favorites": st.session_state.favorite_responses,
-            }
-            st.download_button(
-                "Download Conversation",
-                data=json.dumps(conversation_data),
-                file_name="conversation_export.json",
-            )
-
-        uploaded_file = st.file_uploader(
-            "Import Conversation", disabled=active_job is not None
-        )
-        if active_job is not None:
-            uploaded_file = None
-        if uploaded_file:
-            _stop_speech()
-            apply_uploaded_conversation(
-                uploaded_file, st.session_state, st.warning, st.success
-            )
 
     # Auto-focus script
     st.markdown(
