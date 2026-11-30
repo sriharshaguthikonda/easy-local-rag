@@ -65,11 +65,11 @@ provider.
 The old unversioned `requirements.txt` and `requirements-dev.txt` are not
 supported inputs; use `pyproject.toml` and the hash-bearing `uv.lock`. Docker,
 Torch-heavy embedding demos, Milvus, PostgreSQL, old Windows launchers,
-email/legacy Ollama terminals, backup scripts, and one-off embedding/chunking
-experiments remain historical or unmaintained paths. They are not prerequisites
-for the maintained local Chroma setup. The optional `lmstudio_runtime/` has its
-own Node 22/npm lock and a Windows synthetic-proof path; it does not enroll or
-load a real model.
+email/legacy Ollama terminals, backup scripts, data inspection scripts, and the
+`chroma-viewer` gitlink are outside the supported setup. Use the guarded
+terminals in place of `localrag.py` and `localrag_no_rewrite.py`, and the Qt or
+Streamlit source view to inspect search results. The optional `lmstudio_runtime/`
+has its own Node 22/npm lock and a Windows synthetic-proof path.
 
 The maintained policy and entry-point boundary are recorded in
 [docs/decisions/0003-maintained-entry-points.md](docs/decisions/0003-maintained-entry-points.md).

@@ -55,7 +55,7 @@ UV_UNMANAGED_INSTALL="$PWD/.uv-bootstrap/bin" sh .uv-bootstrap/install.sh
 export UV_PYTHON_INSTALL_DIR="$PWD/.uv-bootstrap/python"
 .uv-bootstrap/bin/uv --version
 .uv-bootstrap/bin/uv python install 3.11 --no-bin
-.uv-bootstrap/bin/uv sync --python 3.11 --locked --no-build
+.uv-bootstrap/bin/uv sync --python 3.11 --managed-python --locked --no-build
 ```
 
 Use `.uv-bootstrap/bin/uv` for the remaining commands and keep
@@ -267,9 +267,11 @@ the [Ubuntu Qt 5 runtime dependencies](https://packages.ubuntu.com/noble/libqt5g
 ```bash
 sudo apt-get update
 sudo apt-get install --no-install-recommends \
-  libegl1 libgl1 libglib2.0-0t64 libfontconfig1 libfreetype6 libx11-xcb1 \
-  libxcb-cursor0 libxcb-icccm4 libxcb-image0 libxcb-keysyms1 libxcb-render-util0 \
-  libxcb-xinerama0 libxcb-xkb1 libxkbcommon-x11-0
+  libegl1 libgl1 libglib2.0-0t64 libfontconfig1 libfreetype6 libdbus-1-3 \
+  libx11-6 libx11-xcb1 libxext6 libxcb1 libxcb-icccm4 libxcb-image0 \
+  libxcb-keysyms1 libxcb-randr0 libxcb-render-util0 libxcb-render0 libxcb-shape0 \
+  libxcb-shm0 libxcb-sync1 libxcb-util1 libxcb-xfixes0 libxcb-xinerama0 \
+  libxcb-xkb1 libxkbcommon0 libxkbcommon-x11-0
 ```
 
 Run the desktop client in an X11 session or under XWayland. The application
