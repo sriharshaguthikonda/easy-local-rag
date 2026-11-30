@@ -3,7 +3,8 @@ import json
 import socket
 import sys
 import threading
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
+from functools import lru_cache
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
 
@@ -56,16 +57,29 @@ class Display:
         self.warnings.append(message)
 
     def setup_main(self, provider, prompt=None):
+        inside_expander = False
+
+        @contextmanager
+        def expander(*args, **kwargs):
+            nonlocal inside_expander
+            assert not inside_expander, "Streamlit 1.37 rejects nested expanders"
+            inside_expander = True
+            try:
+                yield
+            finally:
+                inside_expander = False
+
         self.sidebar = nullcontext()
         self.sidebar.title = lambda *args, **kwargs: None
-        self.sidebar.expander = lambda *args, **kwargs: nullcontext()
+        self.sidebar.expander = expander
         self.columns = lambda widths: tuple(nullcontext() for _ in widths)
         self.selectbox = lambda label, choices, **kwargs: (
             provider if label == "Provider / mode" else choices[0]
         )
         self.chat_input = lambda *args, **kwargs: prompt
         self.chat_message = lambda *args, **kwargs: nullcontext()
-        self.expander = lambda *args, **kwargs: nullcontext()
+        self.container = nullcontext
+        self.expander = expander
         self.slider = lambda label, minimum, maximum, default, **kwargs: default
         for name in ("title", "text_area", "multiselect", "date_input", "text_input",
                      "button", "metric", "file_uploader", "image"):
@@ -75,7 +89,7 @@ class Display:
 @pytest.fixture
 def load_streamlit_app(monkeypatch):
     display = Display()
-    display.cache_resource = lambda function: function
+    display.cache_resource = lru_cache
     monkeypatch.setitem(sys.modules, "streamlit", display)
     monkeypatch.setitem(sys.modules, "streamlit_groq_lama_chromadb_RAG_ETTS", None)
     app_path = Path(__file__).resolve().parents[1] / "streamlit_app.py"
@@ -86,7 +100,7 @@ def load_streamlit_app(monkeypatch):
 
 
 @pytest.mark.parametrize("legacy_default", [False, True])
-def test_streamlit_requires_explicit_cloud_speech_consent(load_streamlit_app, monkeypatch, legacy_default):
+def test_streamlit_requires_fresh_local_speech_consent(load_streamlit_app, monkeypatch, legacy_default):
     app, display = load_streamlit_app
     display.session_state.pop("tts_enabled")
     if legacy_default:
@@ -94,7 +108,7 @@ def test_streamlit_requires_explicit_cloud_speech_consent(load_streamlit_app, mo
     app._initialize_session()
     spoken = []
     monkeypatch.setattr(
-        app, "ensure_tts_worker", lambda: {"queue": SimpleNamespace(put=spoken.append)}
+        app, "ensure_tts_worker", lambda: SimpleNamespace(submit=spoken.append)
     )
     evidence = "Synthetic evidence."
     _, answer, _ = app.chat_with_model(
@@ -300,7 +314,7 @@ def test_partial_stream_keeps_evidence_and_never_commits_chat_or_speech(
     load_streamlit_app, monkeypatch
 ):
     app, display = load_streamlit_app
-    display.session_state.allow_cloud_speech = True
+    display.session_state.allow_local_speech = True
     monkeypatch.setattr(app, "ensure_tts_worker", lambda: pytest.fail("Speech started"))
 
     def generate(**request):
@@ -326,7 +340,7 @@ def test_background_generation_cancel_reaches_blocked_provider_without_commit(
 ):
     app, display = load_streamlit_app
     app._initialize_session()
-    display.session_state.allow_cloud_speech = True
+    display.session_state.allow_local_speech = True
     started = threading.Event()
     wake = threading.Event()
     calls = []
@@ -334,7 +348,7 @@ def test_background_generation_cancel_reaches_blocked_provider_without_commit(
     monkeypatch.setattr(
         app,
         "ensure_tts_worker",
-        lambda: {"queue": SimpleNamespace(put=spoken.append)},
+        lambda: SimpleNamespace(submit=spoken.append),
     )
 
     def generate(**request):
@@ -536,7 +550,7 @@ def test_pending_answer_cannot_publish_to_a_replaced_session_selection(
     app, display = load_streamlit_app
     app._initialize_session()
     display.rerun = lambda: None
-    display.session_state.allow_cloud_speech = True
+    display.session_state.allow_local_speech = True
     display.session_state.chroma_selection_key = app.chroma_configuration()
     stale = SimpleNamespace(validate=lambda: pytest.fail("the expired selection was reused"))
     display.session_state.chroma_selection = stale

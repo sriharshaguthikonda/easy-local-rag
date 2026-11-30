@@ -1,8 +1,7 @@
-import asyncio
+import base64
 import inspect
 import json
 import os
-import queue
 import threading
 import webbrowser
 from datetime import datetime
@@ -19,6 +18,7 @@ from generation_models import GenerationError, _cancel_requested, groq_router, o
 from chroma_hybrid_retrieval import ChromaAccessError, ChromaSelection
 from embedding_contract import EmbeddingContractError
 from offline_search import open_local_collection, reader_error_message, search_documents
+from streamlit_tts import MAX_AUDIO_BYTES, MAX_SPEECH_CHARS, SpeechWorker
 from rag_prompting import (
     AnswerPreparationError,
     AnswerResult,
@@ -33,6 +33,7 @@ from rag_prompting import (
 
 DEFAULT_MODELS = {"groq": "llama-3.3-70b-versatile", "ollama": "phi-3"}
 GENERATION_LABELS = {"groq": "Groq", "ollama": "Ollama", "offline": "Offline search"}
+_SPEECH_CACHE_THRESHOLD = 4 * ((MAX_AUDIO_BYTES + 2) // 3) + 100_000
 
 
 def _require_rag_backend():
@@ -77,6 +78,7 @@ def _clear_session_selection():
     request_generation_cancel()
     st.session_state["chroma_selection"] = None
     clear_search_evidence()
+    _stop_speech()
 
 
 def _session_collection():
@@ -88,38 +90,55 @@ def _session_collection():
     return selection
 
 
-def _tts_worker_loop(tts_queue):
-    loop = asyncio.new_event_loop()
-    asyncio.set_event_loop(loop)
-    while True:
-        sentence = tts_queue.get()
-        if sentence is None:
-            break
-        if sentence.strip():
-            loop.run_until_complete(_require_rag_backend().text_to_speech_gtts(sentence.strip()))
-        tts_queue.task_done()
-    loop.close()
-
-
-@st.cache_resource
-def get_tts_worker_resource():
-    tts_queue = queue.Queue()
-    worker = threading.Thread(target=_tts_worker_loop, args=(tts_queue,), daemon=True)
-    worker.start()
-    return {"queue": tts_queue, "worker": worker}
-
-
 def ensure_tts_worker():
-    resource = get_tts_worker_resource()
-    if not resource["worker"].is_alive():
-        resource["queue"] = queue.Queue()
-        resource["worker"] = threading.Thread(
-            target=_tts_worker_loop,
-            args=(resource["queue"],),
-            daemon=True,
-        )
-        resource["worker"].start()
-    return resource
+    worker = st.session_state.get("speech_worker")
+    if worker is None:
+        worker = SpeechWorker()
+        st.session_state["speech_worker"] = worker
+    return worker
+
+
+def _stop_speech():
+    worker = st.session_state.get("speech_worker")
+    if worker is not None:
+        worker.stop()
+
+
+def _conversation_import_completed(message):
+    _stop_speech()
+    st.success(message)
+
+
+def _speech_transport_available():
+    try:
+        return int(st.get_option("global.minCachedMessageSize")) >= _SPEECH_CACHE_THRESHOLD
+    except (RuntimeError, TypeError, ValueError, OverflowError):
+        return False
+
+
+def _render_speech():
+    worker = st.session_state.get("speech_worker")
+    if worker is None or not st.session_state.get("allow_local_speech"):
+        return
+    if not _speech_transport_available():
+        worker.stop()
+        return
+    speech = worker.result()
+    if speech is None:
+        return
+    if speech.status == "pending":
+        st.caption("Preparing local audio…")
+    elif st.session_state.get("speech_polling"):
+        st.session_state.speech_polling = False
+        st.rerun()
+    elif speech.audio:
+        st.caption("Latest answer audio")
+        encoded = base64.b64encode(speech.audio).decode("ascii")
+        # With the cache guard above, the data URL travels only in this session's
+        # WebSocket. A byte payload would use Streamlit's shared HTTP media store.
+        st.audio("data:audio/wav;base64," + encoded, autoplay=False)
+    else:
+        st.caption("Local audio is unavailable. Check the system speech engine and try a new answer.")
 
 
 def _initialize_session():
@@ -127,7 +146,7 @@ def _initialize_session():
         "conversation_history": [],
         "chat_input_key": 0,
         "message_timestamps": [],
-        "allow_cloud_speech": False,
+        "allow_local_speech": False,
         "current_sources": [],
         "current_citations": [],
         "favorite_responses": [],
@@ -386,8 +405,8 @@ def _publish_answer(result, metadata, user_input, provider):
         {"role": "user", "content": user_input},
         result.assistant_turn(),
     ])
-    if provider == "groq" and state.get("allow_cloud_speech") is True:
-        ensure_tts_worker()["queue"].put(result.text)
+    if provider == "groq" and state.get("allow_local_speech") is True:
+        ensure_tts_worker().submit(result.text)
 
 
 def _generate_prepared(router, prepared, provider, cancelled):
@@ -582,11 +601,28 @@ def _generation_observer_impl():
             rerun()
 
 
+def _background_observer_impl():
+    if _active_generation_job() is not None:
+        with st.chat_message("assistant"):
+            _generation_observer_impl()
+    _render_speech()
+
+
 _fragment = getattr(st, "fragment", None)
-_generation_observer = (
-    _fragment(run_every=0.25)(_generation_observer_impl)
-    if _fragment is not None else _generation_observer_impl
-)
+_background_idle = _fragment()(_background_observer_impl) if _fragment else _background_observer_impl
+_background_poll = _fragment(run_every=0.25)(_background_observer_impl) if _fragment else _background_idle
+
+
+def _observe_background():
+    worker = st.session_state.get("speech_worker")
+    speech = worker.result() if worker is not None and st.session_state.get("allow_local_speech") else None
+    st.session_state.speech_polling = speech is not None and speech.status == "pending"
+    # Keep the same fragment ID and container on every run. A timer callback
+    # already queued before a full rerun still has a registered fragment.
+    if _active_generation_job() is not None or st.session_state.speech_polling:
+        _background_poll()
+    else:
+        _background_idle()
 
 
 def _offline_sources(query):
@@ -731,11 +767,48 @@ def main():
             help="Higher values make responses more creative",
         )
 
+        allow_speech = False
         if provider == "groq":
-            st.subheader("Text-to-Speech Settings")
-            st.session_state.allow_cloud_speech = st.toggle(
-                "Allow cloud speech (Google)", value=st.session_state.allow_cloud_speech,
-                help="Send accepted assistant answers to Google Text-to-Speech for playback.",
+            private_audio = _speech_transport_available()
+            allow_speech = st.toggle(
+                "Enable local speech", key="enable_local_speech_widget", disabled=not private_audio,
+                help=f"Prepare the first {MAX_SPEECH_CHARS} characters of each accepted answer "
+                     "using the system speech engine. Play the audio in this browser.",
+            )
+            allow_speech = allow_speech and private_audio
+            if not private_audio:
+                st.caption("Run Streamlit from the checkout root to enable private audio delivery.")
+        st.session_state.allow_local_speech = allow_speech
+        if not allow_speech:
+            _stop_speech()
+
+    # Export/Import Conversations
+    with st.sidebar.expander("Conversation Management"):
+        if st.button("Export Conversation"):
+            conversation_data = {
+                # Keep the fixed two-field conversation import format.
+                "history": [
+                    {"role": turn["role"], "content": turn["content"]}
+                    for turn in st.session_state.conversation_history
+                ],
+                "sources": st.session_state.current_sources,
+                "tags": st.session_state.tags,
+                "favorites": st.session_state.favorite_responses,
+            }
+            st.download_button(
+                "Download Conversation",
+                data=json.dumps(conversation_data),
+                file_name="conversation_export.json",
+            )
+
+        uploaded_file = st.file_uploader(
+            "Import Conversation", disabled=active_job is not None
+        )
+        if active_job is not None:
+            uploaded_file = None
+        if uploaded_file:
+            apply_uploaded_conversation(
+                uploaded_file, st.session_state, st.warning, _conversation_import_completed
             )
 
     # Now handle the column content
@@ -753,31 +826,25 @@ def main():
             # Search within sources
             source_search = st.text_input("Search Sources")
 
-        # Active Sources
         with st.sidebar.expander("Active Sources", expanded=True):
-            # ...existing source display code...
+            for source in st.session_state.current_sources:
+                source_key = f"{source.get('collection_id')}_{source.get('chunk_id')}_{source['citation_id']}"
+                st.text(source["file_name"])
+                tags = st.text_input("Tags", key=f"source_tags_{source_key}")
+                if st.button("Save Tags", key=f"save_source_tags_{source_key}"):
+                    st.session_state.tags[source["file_name"]] = tags.split(",")
 
-            # Add source tagging
-            if st.session_state.current_sources:
-                for source in st.session_state.current_sources:
-                    # ... existing source display ...
-                    with st.expander("Source Actions"):
-                        # Add tags
-                        st.text(source["file_name"])
-                        tags = st.text_input(
-                            "Tags",
-                            key=f"source_tags_{source.get('collection_id')}_{source.get('chunk_id')}_{source['citation_id']}",
-                        )
-                        if st.button("Save Tags"):
-                            st.session_state.tags[source["file_name"]] = tags.split(",")
-
-                        # Mark as favorite
-                        if st.button("⭐ Favorite"):
-                            if source not in st.session_state.favorite_responses:
-                                st.session_state.favorite_responses.append(source)
+                if st.button("⭐ Favorite", key=f"favorite_source_{source_key}"):
+                    if source not in st.session_state.favorite_responses:
+                        st.session_state.favorite_responses.append(source)
 
     with main_col:
         st.title("RAG Chat Assistant 🤖")
+        chat_area = st.container()
+        background_area = st.container()
+        source_area = st.container()
+
+    with chat_area:
         if active_job is None and st.session_state.get("last_generation_error"):
             st.error(st.session_state.last_generation_error)
             st.session_state.last_generation_error = None
@@ -799,6 +866,7 @@ def main():
         metadata = None
         cited_ids = []
         if prompt:
+            _stop_speech()
             clear_search_evidence()
             with st.chat_message("user"):
                 st.text(prompt)
@@ -831,15 +899,14 @@ def main():
                 except Exception as error:
                     with st.chat_message("assistant"):
                         st.error(reader_error_message(error))
-                else:
-                    with st.chat_message("assistant"):
-                        _generation_observer()
         elif active_job is not None:
             with st.chat_message("user"):
                 st.text(active_job.question)
-            with st.chat_message("assistant"):
-                _generation_observer()
 
+    with background_area:
+        _observe_background()
+
+    with source_area:
         if metadata:
             st.session_state.current_sources = metadata
             st.session_state.current_citations = []
@@ -890,35 +957,6 @@ def main():
         - `Ctrl+B` : Toggle source sidebar
         - `Esc` : Clear current input
         """)
-
-    # Export/Import Conversations
-    with st.sidebar.expander("Conversation Management"):
-        if st.button("Export Conversation"):
-            conversation_data = {
-                # Keep the fixed two-field conversation import format.
-                "history": [
-                    {"role": turn["role"], "content": turn["content"]}
-                    for turn in st.session_state.conversation_history
-                ],
-                "sources": st.session_state.current_sources,
-                "tags": st.session_state.tags,
-                "favorites": st.session_state.favorite_responses,
-            }
-            st.download_button(
-                "Download Conversation",
-                data=json.dumps(conversation_data),
-                file_name="conversation_export.json",
-            )
-
-        uploaded_file = st.file_uploader(
-            "Import Conversation", disabled=active_job is not None
-        )
-        if active_job is not None:
-            uploaded_file = None
-        if uploaded_file:
-            apply_uploaded_conversation(
-                uploaded_file, st.session_state, st.warning, st.success
-            )
 
     # Auto-focus script
     st.markdown(

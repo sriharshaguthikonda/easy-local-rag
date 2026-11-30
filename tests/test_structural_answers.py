@@ -74,9 +74,9 @@ def exercise(surface, request, monkeypatch, router):
         result = results[-1] if results else None
     elif surface.startswith("web-"):
         app, display = request.getfixturevalue("load_streamlit_app")
-        display.session_state.allow_cloud_speech = True
+        display.session_state.allow_local_speech = True
         monkeypatch.setattr(
-            app, "ensure_tts_worker", lambda: {"queue": SimpleNamespace(put=spoken.append)}
+            app, "ensure_tts_worker", lambda: SimpleNamespace(submit=spoken.append)
         )
         options = {
             "preferred": MODEL, "router": router, "strict": True,
@@ -157,9 +157,9 @@ def test_pending_background_response_is_never_published(end, load_streamlit_app,
 
     app, display = load_streamlit_app
     display.button = lambda *a, **k: False
-    display.session_state.allow_cloud_speech = True
+    display.session_state.allow_local_speech = True
     spoken = []
-    monkeypatch.setattr(app, "ensure_tts_worker", lambda: {"queue": SimpleNamespace(put=spoken.append)})
+    monkeypatch.setattr(app, "ensure_tts_worker", lambda: SimpleNamespace(submit=spoken.append))
     pending, release = threading.Event(), threading.Event()
     payload = packet(1, SOURCE)
 
@@ -403,7 +403,7 @@ def test_ollama_completion_requires_done_and_stop(last_event, status):
 def test_streamlit_cancel_after_worker_completion_preempts_publication(load_streamlit_app, monkeypatch):
     app, display = load_streamlit_app
     monkeypatch.setattr(app, "ensure_tts_worker", lambda: pytest.fail("Rejected answer spoke"))
-    display.session_state.allow_cloud_speech = True
+    display.session_state.allow_local_speech = True
     router = groq(lambda: iter((delta(packet(1, SOURCE)), delta(finish="stop"))), [])
     job = app.start_generation_job(
         QUESTION, "Use fixture evidence.", preferred=MODEL, router=router,

@@ -11,10 +11,6 @@ from rag_prompting import (
 from generation_models import _cancel_requested
 from groq import Groq
 
-import io
-from pydub import AudioSegment
-from pydub.playback import play
-
 import threading
 import subprocess
 
@@ -24,21 +20,10 @@ from offline_search import reader_error_message
 from urllib.parse import urljoin
 
 
-import queue
 import re
 import os
 import time
 import json
-
-
-
-import speech_recognition as sr
-
-# import edge_tts
-from gtts import gTTS
-
-import asyncio
-import nest_asyncio
 
 from dotenv import load_dotenv
 
@@ -68,6 +53,8 @@ RED = "\033[91m"
 BOLD = "\033[1m"
 
 RESET_COLOR = "\033[0m"
+
+_cloud_playback_lock = threading.Lock()
 
 
 # additional_unique_files
@@ -164,124 +151,6 @@ non_keywords = set(
 """
 
 
-# Apply the nest_asyncio patch
-nest_asyncio.apply()
-
-
-# Updated queue processing function
-def process_TTS_Audio_play_queue(TTS_Audio_play_queue):
-    while True:
-        try:
-            audio_fp = TTS_Audio_play_queue.get()
-            if audio_fp is None:
-                break  # Exit loop if sentinel is encountered
-            audio_fp.seek(0)  # Reset pointer
-            audio = AudioSegment.from_file(audio_fp, format="mp3")
-            play(audio)  # Play the audio
-            TTS_Audio_play_queue.task_done()
-        except Exception as e:
-            print(f"Error occurred in queue processing: {e}")
-
-
-# Queue for sentences
-TTS_Audio_play_queue = queue.Queue()
-
-# Start the audio worker only after an accepted answer needs speech.
-worker_thread = None
-
-
-def _ensure_tts_audio_worker():
-    global worker_thread
-    if worker_thread is None or not worker_thread.is_alive():
-        worker_thread = threading.Thread(
-            target=process_TTS_Audio_play_queue,
-            args=(TTS_Audio_play_queue,),
-            daemon=True,
-        )
-        worker_thread.start()
-
-
-# Function to convert text to speech using edge-tts and play using pydub with speed adjustment
-async def text_to_speech_gtts(text, speed=1.2, volume=1.0, lang="en", tld="co.uk"):
-    try:
-        if not text.strip():
-            raise ValueError("Text is empty. Cannot synthesize speech.")
-
-        loop = asyncio.get_event_loop()
-        audio_fp = await loop.run_in_executor(
-            None, generate_gtts_audio, text, lang, tld
-        )
-
-        audio = AudioSegment.from_file(audio_fp, format="mp3")
-        audio = audio.speedup(playback_speed=speed)
-        audio = audio + (volume * 10)
-
-        processed_audio_fp = io.BytesIO()
-        audio.export(processed_audio_fp, format="mp3")
-        processed_audio_fp.seek(0)
-
-        TTS_Audio_play_queue.put(processed_audio_fp)
-
-    except Exception as e:
-        print(f"Error during async TTS processing: {e}")
-
-
-def generate_gtts_audio(text, lang, tld):
-    tts = gTTS(text=text, lang=lang, tld=tld)
-    audio_fp = io.BytesIO()
-    tts.write_to_fp(audio_fp)
-    audio_fp.seek(0)
-    return audio_fp
-
-
-# Function to process the queue
-def process_TTS_queue(TTS_queue):
-    global dont_read_tts
-    while True:
-        sentence = TTS_queue.get()
-        if sentence is None:  # Sentinel value to stop the worker
-            break
-        if dont_read_tts:
-            dont_read_tts = False  # Reset the flag after skipping
-        else:
-            asyncio.run(text_to_speech_gtts(sentence, speed=1.4))
-        TTS_queue.task_done()
-
-
-"""
- ######  ######## ########
-##    ##    ##       ##
-##          ##       ##
- ######     ##       ##
-      ##    ##       ##
-##    ##    ##       ##
- ######     ##       ##
-"""
-
-
-# Function to listen for the wake word
-def listen_for_wake_word(wake_word="hey llama"):
-    recognizer = sr.Recognizer()
-    microphone = sr.Microphone()
-
-    with microphone as source:
-        recognizer.adjust_for_ambient_noise(source)
-        print("Listening for the wake word...")
-
-        while True:
-            audio = recognizer.listen(source)
-
-            try:
-                speech_text = recognizer.recognize_google(audio).lower()
-                if wake_word in speech_text:
-                    print(f"{wake_word.capitalize()} detected!")
-                    prompt_user()
-            except sr.UnknownValueError:
-                pass
-            except sr.RequestError:
-                print("API unavailable")
-
-
 """
  ######  ##     ##    ###    ########
 ##    ## ##     ##   ## ##      ##
@@ -347,17 +216,29 @@ def _retrieval_for_generation(
         return get_relevant_context_hybrid(user_input, **options)
 
 
+def _play_cloud_speech(text):
+    try:
+        from io import BytesIO
+
+        from gtts import gTTS
+        from pydub import AudioSegment
+        from pydub.playback import play
+
+        audio_fp = BytesIO()
+        gTTS(text=text, lang="en", tld="co.uk").write_to_fp(audio_fp)
+        audio_fp.seek(0)
+        audio = AudioSegment.from_file(audio_fp, format="mp3")
+        audio = audio.speedup(playback_speed=1.4) + 10
+        with _cloud_playback_lock:
+            play(audio)
+    except Exception:
+        print("Cloud speech playback failed.")
+
+
 def _accepted_speech(text):
     if not text or globals().get("dont_read_tts", False):
         return
-    _ensure_tts_audio_worker()
-    speech_queue = queue.Queue()
-    speech_worker = threading.Thread(
-        target=process_TTS_queue, args=(speech_queue,), daemon=True
-    )
-    speech_worker.start()
-    speech_queue.put(text)
-    speech_queue.put(None)
+    threading.Thread(target=_play_cloud_speech, args=(text,), daemon=True).start()
 
 
 def _generate_chat_result(
@@ -573,19 +454,6 @@ def groq_chat(
 ##    ## ##       ##   ###    ##    ##       ##   ### ##    ## ##
  ######  ######## ##    ##    ##    ######## ##    ##  ######  ########
 """
-
-
-# Define the function to split sentences
-def split_sentence(response):
-    # delimiters = r"[.,;!?]"  # Add more delimiters if needed
-    delimiters = r"[\n]"  # Add more delimiters if needed
-
-    sentences = re.split(delimiters, response, maxsplit=1)
-    if len(sentences) > 1:
-        sentence, response = sentences[0], sentences[1]
-    else:
-        sentence, response = sentences[0], ""
-    return sentence, response
 
 
 """
