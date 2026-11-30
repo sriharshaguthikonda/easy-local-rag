@@ -116,3 +116,40 @@ issue_012:
     verified: source
     recheck_after: 2027-05-30
     decision: The maintained browser needs no model, weight download, GPU or legacy import side effect.
+
+# Issue #16 reproducible Python environments
+# Discovery threads: wheel hashes, transitive pins, target matrices, environments,
+# optional groups, source-checkout packaging, platform-specific exports.
+# HTTP checks and source inspection: 2026-12-01. Discarded URLs: 1 (untagged
+# pip-tools path returned 404; corrected to the v7.5.0 reference below).
+issue_016:
+  - name: uv
+    url: https://raw.githubusercontent.com/astral-sh/uv/0.11.25/crates/uv/src/commands/project/sync.rs
+    verified: live
+    recheck_after: 2027-06-01
+    decision: Use the existing Locked sync path and wheel-hash lock. A cache-disabled Windows probe resolved 132 packages and installed 129 with all extras and dev.
+  - name: pip-tools
+    url: https://raw.githubusercontent.com/jazzband/pip-tools/v7.5.0/piptools/scripts/compile.py
+    verified: source
+    recheck_after: 2027-06-01
+    decision: The compile command resolves then emits hashes for its environment. Multiple platform and feature combinations would require separately managed outputs.
+  - name: Poetry
+    url: https://python-poetry.org/docs/basic-usage/
+    verified: documentation
+    recheck_after: 2027-06-01
+    decision: A lock and dependency groups fit the problem. Use uv because the non-package setup and required wheel platforms can be declared together.
+  - name: PDM
+    url: https://pdm-project.org/latest/usage/lockfile/
+    verified: documentation
+    recheck_after: 2027-06-01
+    decision: Target-specific locks and groups are viable. The tested uv flow supplies one lock across the two targets.
+  - name: Pixi
+    url: https://pixi.prefix.dev/latest/workspace/lockfile/
+    verified: documentation
+    recheck_after: 2027-06-01
+    decision: Platform and feature locking is viable. The application's Python dependencies resolve from PyPI wheels, so no Conda environment is needed.
+  - name: pip hash checking
+    url: https://pip.pypa.io/en/stable/topics/secure-installs/
+    verified: documentation
+    recheck_after: 2027-06-01
+    decision: A reliable installer for fully pinned platform exports. Use uv's shared lock and extras to avoid maintaining independent export files.

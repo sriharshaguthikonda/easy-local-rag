@@ -78,6 +78,7 @@ unresolved placeholder, implementer choice, or speculative dependency.
 | #22 LM Studio (maintained Chroma) | complete | [PR #80](https://github.com/sriharshaguthikonda/easy-local-rag/pull/80) merged to the maintained GUI branch at `05a21269821bae0bf1280d6207361ee882eb9ff5`. See the [verification receipt](ISSUE-022-provider-modes.md#maintained-chroma-lm-studio-verification). |
 | #7 | closed | The maintained Chroma exception completed through [PR #84](https://github.com/sriharshaguthikonda/easy-local-rag/pull/84) at GUI merge `4efa3674c7f4c49d8d58389116b862f28ae8306e`. The independently verified head passed 664 isolated regression tests. See the [verification receipt](ISSUE-007-lazy-chromadb-init.md#verification-receipt). |
 | #12 | closed | The one-time maintained Streamlit repair completed through [PR #88](https://github.com/sriharshaguthikonda/easy-local-rag/pull/88) at GUI merge `00bcf5d85ec6e881e10364f7501bafc4b1d626a0`. See the [verification receipt](ISSUE-012-streamlit-tts-worker.md#verification-receipt). |
+| #16 | planning | [Maintained Chroma installation packet](../superpowers/plans/2026-12-01-issue-016-maintained-install-implementation.md). Separate activation required. |
 | Active issue | none | Production enrolment, full #22, full #27, #2 and migration retain their gates. |
 
 Workers use this lifecycle exactly: `planner packet -> ChatGPT review -> GSD checker ->
@@ -145,7 +146,7 @@ approval, rollback, or scope means a separate packet.
 | #11 | one-time approved maintained Chroma guard and CSV provenance coverage | verified retirement remains an ordinary route outside this exception | independently verified maintained-path regressions |
 | #12 | One-time maintained Streamlit speech exception | #22B retains the future client decision | independent session lifecycle and native browser audio verification |
 | #13 | Separate maintained Chroma exception for shared request admission | #22/#27 retain their full gates; #25 governs retirement | Candidate-specific budget and publication regressions |
-| #16 | 16A via #2A safe environment setup; 16B via #26C after #21/#22 freeze supported entry points | n/a | its named 16A/16B gate |
+| #16 | Secret-safe 16A and owner-authorized reproducible maintained Chroma setup | #21/#22 and #26C govern the PostgreSQL successor | independently verified setup and runnable maintained entry-point evidence |
 
 ## Tracked issues
 
@@ -163,7 +164,7 @@ approval, rollback, or scope means a separate packet.
 | #13 | P1 bug | **Closed — independently verified through PR #76** | [Request admission](ISSUE-013-tiktoken-counter.md) | One-time maintained Chroma exception. The full #22/#27 sequence retains its existing gates. | [Issue #13](https://github.com/sriharshaguthikonda/easy-local-rag/issues/13) |
 | #14 | P1 enhancement | **Closed — duplicate/superseded** | [Inline citations](ISSUE-014-inline-citations.md) | Retained as closure evidence; #27 owns citation-resolution validation and abstention. | [Issue #14](https://github.com/sriharshaguthikonda/easy-local-rag/issues/14) |
 | #15 | P0 bug | **Closed — completed through PR #36** | [Atomic vault write](ISSUE-015-atomic-vault-write.md) | PR #36 merged into the GUI branch as `88d0758ce1ffe6d61dd3ed99c0c5558e1bb8f205`; #20A later replaces production append behavior with deterministic atomic packages. | [Issue #15](https://github.com/sriharshaguthikonda/easy-local-rag/issues/15) |
-| #16 | P1 developer experience | Open — split into 16A/16B | [Setup and dependency docs](ISSUE-016-dx-setup-docs.md) | 16A adds secret-safe contributor setup early; 16B freezes supported entry points/dependencies only after #21/#22. | [Issue #16](https://github.com/sriharshaguthikonda/easy-local-rag/issues/16) |
+| #16 | P1 developer experience | Open — one-time maintained Chroma setup packet | [Setup and dependency docs](ISSUE-016-dx-setup-docs.md) | #2A permits secret-safe setup. The current Chroma application has its own setup gate. #21/#22 and #26C still govern the successor. | [Issue #16](https://github.com/sriharshaguthikonda/easy-local-rag/issues/16) |
 | #17 | P0 enhancement | Open — canonical parent epic | [PostgreSQL consolidation](ISSUE-017-postgres-consolidation.md) | Governs the full required execution order and the #18-#27 closure gates. | [Issue #17](https://github.com/sriharshaguthikonda/easy-local-rag/issues/17) |
 | #18 | P0 security | Open — current inventory handed to #26B | [Branch and PR inventory](ISSUE-018-branch-pr-inventory.md) | After #2 containment; before early #26, #19, and any branch/PR deletion; docs-only publication only and no ref changes. | [Issue #18](https://github.com/sriharshaguthikonda/easy-local-rag/issues/18) |
 | #19 | P0 todo | Open — first migration implementation | [Chroma audit and export](ISSUE-019-chroma-audit-export.md) | #19A audit then #19B export follow #18's inventory/proposed disposition, #26A, separately approved #26B evidence, and #2 closure. | [Issue #19](https://github.com/sriharshaguthikonda/easy-local-rag/issues/19) |
