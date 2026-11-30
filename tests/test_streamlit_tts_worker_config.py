@@ -49,6 +49,7 @@ def test_only_opted_in_completed_answers_are_spoken(
     display.session_state.allow_cloud_speech = True
     display.session_state.allow_local_speech = local_speech
     spoken = []
+
     class Probe(dict):
         def submit(self, text):
             spoken.append(text)
@@ -163,7 +164,8 @@ def test_unobserved_work_expires_and_the_next_submission_recovers():
         worker.stop(timeout=2)
 
 
-def test_child_receives_literal_stdin_and_reaps_after_timeout(tmp_path, monkeypatch):
+@pytest.mark.parametrize("expiry", ["deadline", "lease"])
+def test_child_receives_literal_stdin_and_reaps_on_expiry(tmp_path, monkeypatch, expiry):
     import streamlit_tts as speech
 
     output_files = []
@@ -173,7 +175,7 @@ def test_child_receives_literal_stdin_and_reaps_after_timeout(tmp_path, monkeypa
         output_files.append(path)
         script = (
             "import pathlib, sys, time; "
-            "assert sys.stdin.buffer.read() == b'  voice  Caf\\xc3\\xa9'; "
+            "assert sys.stdin.buffer.read() == b'  voice   Caf\\xc3\\xa9'; "
             "pathlib.Path(sys.argv[2]).touch(); "
             "pathlib.Path(sys.argv[1]).write_bytes(b'partial'); "
             "time.sleep(60)"
@@ -181,10 +183,12 @@ def test_child_receives_literal_stdin_and_reaps_after_timeout(tmp_path, monkeypa
         return [sys.executable, "-c", script, str(path), str(child_started)], None
 
     monkeypatch.setattr(speech, "_driver_command", command)
-    monkeypatch.setattr(speech, "SYNTHESIS_SECONDS", 1.5)
-    worker = speech.SpeechWorker()
+    monkeypatch.setattr(speech, "SYNTHESIS_SECONDS", 1.5 if expiry == "deadline" else 10)
+    worker = speech.SpeechWorker(lease_seconds=1.5 if expiry == "lease" else 5)
     try:
         worker.submit("<<voice>> Café")
+        if expiry == "lease":
+            wait_for(lambda: output_files and not output_files[0].parent.exists(), timeout=4)
         wait_for(lambda: worker.result().status == "unavailable")
         assert child_started.exists()
         assert len(output_files) == 1

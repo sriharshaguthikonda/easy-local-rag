@@ -1,8 +1,7 @@
-import asyncio
+import base64
 import inspect
 import json
 import os
-import queue
 import threading
 import webbrowser
 from datetime import datetime
@@ -19,6 +18,7 @@ from generation_models import GenerationError, _cancel_requested, groq_router, o
 from chroma_hybrid_retrieval import ChromaAccessError, ChromaSelection
 from embedding_contract import EmbeddingContractError
 from offline_search import open_local_collection, reader_error_message, search_documents
+from streamlit_tts import MAX_SPEECH_CHARS, SpeechWorker
 from rag_prompting import (
     AnswerPreparationError,
     AnswerResult,
@@ -77,6 +77,7 @@ def _clear_session_selection():
     request_generation_cancel()
     st.session_state["chroma_selection"] = None
     clear_search_evidence()
+    _stop_speech()
 
 
 def _session_collection():
@@ -88,38 +89,48 @@ def _session_collection():
     return selection
 
 
-def _tts_worker_loop(tts_queue):
-    loop = asyncio.new_event_loop()
-    asyncio.set_event_loop(loop)
-    while True:
-        sentence = tts_queue.get()
-        if sentence is None:
-            break
-        if sentence.strip():
-            loop.run_until_complete(_require_rag_backend().text_to_speech_gtts(sentence.strip()))
-        tts_queue.task_done()
-    loop.close()
-
-
-@st.cache_resource
-def get_tts_worker_resource():
-    tts_queue = queue.Queue()
-    worker = threading.Thread(target=_tts_worker_loop, args=(tts_queue,), daemon=True)
-    worker.start()
-    return {"queue": tts_queue, "worker": worker}
-
-
 def ensure_tts_worker():
-    resource = get_tts_worker_resource()
-    if not resource["worker"].is_alive():
-        resource["queue"] = queue.Queue()
-        resource["worker"] = threading.Thread(
-            target=_tts_worker_loop,
-            args=(resource["queue"],),
-            daemon=True,
-        )
-        resource["worker"].start()
-    return resource
+    worker = st.session_state.get("speech_worker")
+    if worker is None:
+        worker = SpeechWorker()
+        st.session_state["speech_worker"] = worker
+    return worker
+
+
+def _stop_speech():
+    worker = st.session_state.get("speech_worker")
+    if worker is not None:
+        worker.stop()
+
+
+def _speech_observer_impl():
+    worker = st.session_state.get("speech_worker")
+    if worker is None or not st.session_state.get("allow_local_speech"):
+        return
+    speech = worker.result()
+    if speech is not None and speech.status != "pending":
+        st.rerun()
+    elif speech is not None:
+        st.caption("Preparing local audio…")
+
+
+def _render_speech():
+    worker = st.session_state.get("speech_worker")
+    if worker is None or not st.session_state.get("allow_local_speech"):
+        return
+    speech = worker.result()
+    if speech is None:
+        return
+    if speech.status == "pending":
+        _speech_observer()
+    elif speech.audio:
+        st.caption("Latest answer audio")
+        encoded = base64.b64encode(speech.audio).decode("ascii")
+        # A data URL goes to this session over its WebSocket. Passing bytes
+        # would register the answer audio in Streamlit's shared HTTP store.
+        st.audio("data:audio/wav;base64," + encoded, autoplay=False)
+    else:
+        st.caption("Local audio is unavailable. Check the system speech engine and try a new answer.")
 
 
 def _initialize_session():
@@ -127,7 +138,7 @@ def _initialize_session():
         "conversation_history": [],
         "chat_input_key": 0,
         "message_timestamps": [],
-        "allow_cloud_speech": False,
+        "allow_local_speech": False,
         "current_sources": [],
         "current_citations": [],
         "favorite_responses": [],
@@ -386,8 +397,8 @@ def _publish_answer(result, metadata, user_input, provider):
         {"role": "user", "content": user_input},
         result.assistant_turn(),
     ])
-    if provider == "groq" and state.get("allow_cloud_speech") is True:
-        ensure_tts_worker()["queue"].put(result.text)
+    if provider == "groq" and state.get("allow_local_speech") is True:
+        ensure_tts_worker().submit(result.text)
 
 
 def _generate_prepared(router, prepared, provider, cancelled):
@@ -587,6 +598,10 @@ _generation_observer = (
     _fragment(run_every=0.25)(_generation_observer_impl)
     if _fragment is not None else _generation_observer_impl
 )
+_speech_observer = (
+    _fragment(run_every=0.25)(_speech_observer_impl)
+    if _fragment is not None else _speech_observer_impl
+)
 
 
 def _offline_sources(query):
@@ -731,12 +746,16 @@ def main():
             help="Higher values make responses more creative",
         )
 
+        allow_speech = False
         if provider == "groq":
-            st.subheader("Text-to-Speech Settings")
-            st.session_state.allow_cloud_speech = st.toggle(
-                "Allow cloud speech (Google)", value=st.session_state.allow_cloud_speech,
-                help="Send accepted assistant answers to Google Text-to-Speech for playback.",
+            allow_speech = st.toggle(
+                "Enable local speech", key="enable_local_speech_widget",
+                help=f"Prepare the first {MAX_SPEECH_CHARS} characters of each accepted answer "
+                     "using the system speech engine. Play the audio in this browser.",
             )
+        st.session_state.allow_local_speech = allow_speech
+        if not allow_speech:
+            _stop_speech()
 
     # Now handle the column content
     with sources_col:
@@ -799,6 +818,7 @@ def main():
         metadata = None
         cited_ids = []
         if prompt:
+            _stop_speech()
             clear_search_evidence()
             with st.chat_message("user"):
                 st.text(prompt)
@@ -839,6 +859,8 @@ def main():
                 st.text(active_job.question)
             with st.chat_message("assistant"):
                 _generation_observer()
+
+        _render_speech()
 
         if metadata:
             st.session_state.current_sources = metadata
@@ -916,6 +938,7 @@ def main():
         if active_job is not None:
             uploaded_file = None
         if uploaded_file:
+            _stop_speech()
             apply_uploaded_conversation(
                 uploaded_file, st.session_state, st.warning, st.success
             )

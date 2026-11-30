@@ -95,7 +95,7 @@ def test_streamlit_requires_explicit_cloud_speech_consent(load_streamlit_app, mo
     app._initialize_session()
     spoken = []
     monkeypatch.setattr(
-        app, "ensure_tts_worker", lambda: {"queue": SimpleNamespace(put=spoken.append)}
+        app, "ensure_tts_worker", lambda: SimpleNamespace(submit=spoken.append)
     )
     evidence = "Synthetic evidence."
     _, answer, _ = app.chat_with_model(
@@ -301,7 +301,7 @@ def test_partial_stream_keeps_evidence_and_never_commits_chat_or_speech(
     load_streamlit_app, monkeypatch
 ):
     app, display = load_streamlit_app
-    display.session_state.allow_cloud_speech = True
+    display.session_state.allow_local_speech = True
     monkeypatch.setattr(app, "ensure_tts_worker", lambda: pytest.fail("Speech started"))
 
     def generate(**request):
@@ -327,7 +327,7 @@ def test_background_generation_cancel_reaches_blocked_provider_without_commit(
 ):
     app, display = load_streamlit_app
     app._initialize_session()
-    display.session_state.allow_cloud_speech = True
+    display.session_state.allow_local_speech = True
     started = threading.Event()
     wake = threading.Event()
     calls = []
@@ -335,7 +335,7 @@ def test_background_generation_cancel_reaches_blocked_provider_without_commit(
     monkeypatch.setattr(
         app,
         "ensure_tts_worker",
-        lambda: {"queue": SimpleNamespace(put=spoken.append)},
+        lambda: SimpleNamespace(submit=spoken.append),
     )
 
     def generate(**request):
@@ -537,7 +537,7 @@ def test_pending_answer_cannot_publish_to_a_replaced_session_selection(
     app, display = load_streamlit_app
     app._initialize_session()
     display.rerun = lambda: None
-    display.session_state.allow_cloud_speech = True
+    display.session_state.allow_local_speech = True
     display.session_state.chroma_selection_key = app.chroma_configuration()
     stale = SimpleNamespace(validate=lambda: pytest.fail("the expired selection was reused"))
     display.session_state.chroma_selection = stale
