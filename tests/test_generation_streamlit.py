@@ -4,6 +4,7 @@ import socket
 import sys
 import threading
 from contextlib import nullcontext
+from functools import lru_cache
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
 
@@ -75,7 +76,7 @@ class Display:
 @pytest.fixture
 def load_streamlit_app(monkeypatch):
     display = Display()
-    display.cache_resource = lambda function: function
+    display.cache_resource = lru_cache
     monkeypatch.setitem(sys.modules, "streamlit", display)
     monkeypatch.setitem(sys.modules, "streamlit_groq_lama_chromadb_RAG_ETTS", None)
     app_path = Path(__file__).resolve().parents[1] / "streamlit_app.py"
