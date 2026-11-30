@@ -160,6 +160,12 @@ capacity receipt satisfy the [request-admission policy](request-admission.md).
 
 ## 4. Exact synthetic CSV, provenance, and both guarded terminals
 
+Install the importer alongside the base terminal clients before starting:
+
+```text
+uv sync --python 3.11 --locked --no-build --extra ingest
+```
+
 The importer accepts the five-column vector export format and requires a
 sidecar named `<csv>.provenance.json`. This fixture uses the maintained
 `mxbai-embed-large` embedding stamp, three dimensions, and a SHA-256 digest of
@@ -285,10 +291,26 @@ optional system capability (Microsoft desktop voice on Windows, `espeak` or
 
 ## 6. HTML watcher
 
-The watcher is a writer. Give it an existing directory explicitly; never rely
-on a historical home-folder default in a headless run.
+The watcher is a writer. Give it an existing directory, a Chroma destination,
+and a local Ollama server serving `mxbai-embed-large`. The watcher submits HTML
+chunks to that server. Set `OLLAMA_HOST` to the intended loopback endpoint
+before running it. Use a different Chroma directory from the three-dimensional
+synthetic CSV. A real embedding model has its own output dimensions.
+
+Install its profile with `uv sync --python 3.11 --locked --no-build --extra ingest`.
+For a credential- and model-free watcher check, install the same extra with
+`--group dev` and run:
+
+```text
+uv run --no-sync python -m pytest tests/test_install_onboarding.py -q -k watcher
+```
+
+With a local embedding server ready, use a separate scratch store and source:
 
 ```powershell
+$env:OLLAMA_HOST = 'http://127.0.0.1:11434'
+$env:EASY_RAG_CHROMA_DIR = Join-Path $PWD '.scratch\watch-chroma'
+$env:EASY_RAG_CHROMA_COLLECTION = 'watcher_docs'
 New-Item -ItemType Directory -Force .scratch\watch | Out-Null
 Set-Content -Encoding utf8 .scratch\watch\synthetic.html '<html><body>watchtower onboarding</body></html>'
 $env:EASY_RAG_MONITOR_DIR = (Resolve-Path .scratch\watch).Path
@@ -296,6 +318,9 @@ uv run --no-sync python monitor_file_changes_update_chromaDB.py
 ```
 
 ```bash
+export OLLAMA_HOST=http://127.0.0.1:11434
+export EASY_RAG_CHROMA_DIR="$PWD/.scratch/watch-chroma"
+export EASY_RAG_CHROMA_COLLECTION=watcher_docs
 mkdir -p .scratch/watch
 printf '%s\n' '<html><body>watchtower onboarding</body></html>' > .scratch/watch/synthetic.html
 export EASY_RAG_MONITOR_DIR="$PWD/.scratch/watch"
@@ -310,9 +335,10 @@ NLTK download.
 
 ## 7. Standalone HTML vault
 
-The vault builder is separate from Chroma. Set an existing source directory and
-prepare `punkt_tab` yourself; the builder must not download NLTK data while it
-runs. The pinned public asset is:
+The vault builder is separate from Chroma. Install its profile with
+`uv sync --python 3.11 --locked --no-build --extra ingest`. Set an existing
+source directory and prepare `punkt_tab` yourself. The builder reads the asset
+locally when it runs. The pinned public asset is:
 
 ```text
 https://raw.githubusercontent.com/nltk/nltk_data/550b6625bcef1f2abff2ff770a5a0d272c9c6b2a/packages/tokenizers/punkt_tab.zip
