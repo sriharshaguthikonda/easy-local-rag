@@ -116,3 +116,82 @@ issue_012:
     verified: source
     recheck_after: 2027-05-30
     decision: The maintained browser needs no model, weight download, GPU or legacy import side effect.
+
+# Issue #90 persistent lexical index for the maintained Chroma hybrid retrieval
+# Public sources returned HTTP 200 on 2026-11-30. Discarded sources: 9 (one 503
+# documentation host, six guessed 404 document paths, one 404 repository and
+# one issue lead from the advisory model that could not be resolved).
+# Discovery terms: persistent BM25 index, incremental inverted index, FTS5
+# external content triggers, materialized view maintenance, change data
+# capture sqlite, external index by sequence, chroma bm25, read
+# chroma.sqlite3. GitHub repositories, code, issues and PRs, PyPI,
+# ecosyste.ms and Hacker News were checked. Three advisory rounds, two from
+# one model and one from another, used change-data-capture, outbox,
+# generation-publication, change-tracking and read-model vocabulary. They
+# named the same watermark and returned reference classes that need
+# triggers in the source database, a separate engine or an owner process;
+# none applies beside a read-only Chroma store within this issue.
+# Verdict: build thin. Reuse SQLite FTS5 for ranking and add only a
+# per-collection sidecar kept current by Chroma's metadata watermark and
+# set-based reconciliation. An out-of-tree prototype ran on the real store.
+issue_090:
+  - name: SQLite FTS5 external content tables
+    url: https://www.sqlite.org/fts5.html
+    verified: documentation
+    recheck_after: 2027-05-30
+    decision: Reuse. Same unicode61 tokenizer and query as the verified #10 index. The prototype returned identical scores and order after build, add, delete and same-count edits on the real store.
+  - name: sqlite-utils enable_fts(create_triggers=True)
+    url: https://raw.githubusercontent.com/simonw/sqlite-utils/main/sqlite_utils/db.py
+    verified: source
+    recheck_after: 2027-05-30
+    decision: Source creates insert, delete and update triggers with 'delete' command rows in the database that holds the content table. Reuse the pattern. The content table here belongs to Chroma and stays read-only, and the library has no cross-database sync or revision handling.
+  - name: bm25s
+    url: https://github.com/xhluca/bm25s
+    verified: live
+    recheck_after: 2027-05-30
+    decision: MIT, pushed 2026-11-13. Source exposes index, retrieve, save and load only; the score matrix is fixed after build and its scoring differs from FTS5. Not reusable without changing the verified ranking.
+  - name: tantivy-py
+    url: https://github.com/quickwit-oss/tantivy-py
+    verified: live
+    recheck_after: 2027-05-30
+    decision: MIT, pushed 2026-11-30. The API stub exposes IndexWriter.add_document, commit, rollback and Index.reload, a real incremental index. Its tokenizer and Lucene BM25 differ from the verified unicode61 ranking, it adds a native dependency and it has no Chroma sync. Recheck only with #23 parity evidence.
+  - name: Chroma sparse BM25 and PR chroma-core/chroma#7217
+    url: https://github.com/chroma-core/chroma/issues/6185
+    verified: live
+    recheck_after: 2027-05-30
+    decision: The maintainer wrote on 2026-04-06 that BM25 sparse indexing is "not yet available in local setups". PR #7217 is open and reranks a bounded candidate set client-side, the defect #10 removed. Recheck if local sparse indexing ships.
+  - name: chroma-salvage
+    url: https://github.com/LeeGyeongPil/chroma-salvage
+    verified: source
+    recheck_after: 2027-05-30
+    decision: MIT, pushed 2026-11-23. Source reads a persist folder without chromadb, bands it by the migrations table and reads the max_seq_id watermark and the embeddings and embedding_metadata joins. It corroborates the mapping. It is an export tool with no index or sync and stays a reference.
+  - name: LanceDB and txtai
+    url: https://github.com/lancedb/lancedb
+    verified: live
+    recheck_after: 2027-05-30
+    decision: Embedded databases with native full-text and hybrid search. They replace Chroma rather than sit beside it, which belongs to #17 and #25.
+  - name: sqlite-cdc and ivmlite
+    url: https://github.com/kevinconway/sqlite-cdc
+    verified: live
+    recheck_after: 2027-05-30
+    decision: Trigger-based change capture and incremental materialized views need triggers inside the source database. The reader never writes chroma.sqlite3, so the watermark plus reconciliation is used instead.
+  - name: CouchDB search index
+    url: https://docs.couchdb.org/en/stable/ddocs/search.html
+    verified: documentation
+    recheck_after: 2027-05-30
+    decision: Architectural precedent: a persistent external index advanced by a per-database sequence. It confirms the class; nothing is reused directly.
+  - name: Lucene SearcherManager
+    url: https://lucene.apache.org/core/9_0_0/core/org/apache/lucene/search/SearcherManager.html
+    verified: documentation
+    recheck_after: 2027-05-30
+    decision: Publishes immutable index generations and retires them after readers release. Not adopted: no index reader outlives a store-lock hold, so replacing one file under the lock suffices. Recheck if a long-lived reader is introduced.
+  - name: SQL Server change tracking
+    url: https://learn.microsoft.com/en-us/sql/relational-databases/track-changes/about-change-tracking-sql-server
+    verified: documentation
+    recheck_after: 2027-05-30
+    decision: Validates whether a consumer watermark is still usable before incremental catch-up. The same discipline is kept by comparing the full revision and the store file identity before any reuse.
+  - name: SQLite secure_delete
+    url: https://www.sqlite.org/pragma.html#pragma_secure_delete
+    verified: documentation
+    recheck_after: 2027-05-30
+    decision: Reuse on index connections so freed pages are overwritten. Deleted text may remain inside live FTS segments until they merge; the README states that deleting the index is not secure erasure.
