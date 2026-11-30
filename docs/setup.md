@@ -310,6 +310,10 @@ text to Google's speech service. MP3 decoding and playback need FFmpeg on
 uses the installed system voice and plays the latest accepted answer through
 the browser. Launch from the checkout so the audio cache guard loads.
 
+The maintained commands take typed input. The older wake-word helper is
+outside the supported setup. It would require a microphone, PyAudio, and
+network access to Google speech recognition.
+
 ## 6. HTML watcher
 
 The watcher is a writer. Give it an existing directory, a Chroma destination,
