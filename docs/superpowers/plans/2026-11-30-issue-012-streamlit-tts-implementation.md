@@ -23,3 +23,9 @@
 ## Review, merge and rollback
 
 Follow the ledger stages for advisory review, independent plan check, corrections, packet, activation, RED commit, implementation, code review, correction, detached verification and closeout. Verify exact implementation ancestry and tree, scan outgoing diffs and require CI before the maintained merge. Update canonical evidence, close #12, verify the live ledger and release its slot. If the speech feature needs to roll back, disable the option and retain the browser's zero-TTS path. Keep the global cache, daemon playback queues and process-wide asyncio patch out of the Streamlit path.
+
+## Execution record
+
+Ornith traced the shared backend after the brief was narrowed. The independent plan check identified ownership, expiry, driver and browser evidence gaps, which the packet resolved before activation. The public advisory also identified host-wide driver admission and WebSocket caching as release concerns. Code review and browser investigation confirmed that Streamlit 1.37.1 can cache an inline audio message even when it bypasses the media store. The corrected implementation guards the cache threshold and keeps the background fragment registered at a stable position across reruns.
+
+The [merged implementation](https://github.com/sriharshaguthikonda/easy-local-rag/pull/88) and the [canonical verification receipt](../../issues/ISSUE-012-streamlit-tts-worker.md#verification-receipt) record the exact reviewed head, synthetic browser coverage and native Windows checks.
