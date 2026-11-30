@@ -2,16 +2,16 @@
 
 [Roadmap ledger](README.md)
 
-**Status:** OPEN — `@st.cache_resource` appears in Streamlit, but the legacy backend still contains ad hoc threads and repeated event-loop startup.
+**Status:** OPEN. The [maintained Streamlit packet](../superpowers/plans/2026-11-30-issue-012-streamlit-tts-implementation.md) documents the verified gaps and frozen base.
 **GitHub:** https://github.com/sriharshaguthikonda/easy-local-rag/issues/12
 **Labels / priority:** `priority:P1`, `type:bug`
-**Dependencies:** Decide at #22B; default retirement, with a per-session worker packet only if speech remains supported. Preserve the TTS-disabled fast path; no new audio dependency is required.
+**Dependencies:** One-time maintained-Chroma exception approved on 30 November 2026. Full #22B governs future clients and retirement. Preserve the disabled-speech fast path.
 
 ## Implementation slices
 
 1. Give each Streamlit session an owned queue, worker, and routing/session ID; never route audio through a process-global queue shared by sessions.
 2. Run asynchronous TTS with one worker-owned event loop, or make it synchronous inside that worker; do not call `asyncio.run()` per sentence in a long-lived worker.
-3. Add a session-owned stop sentinel, idempotent start, rerun/death recovery, and shutdown that joins only that session's worker.
+3. Add a session-owned stop signal, idempotent start, rerun/death recovery, and shutdown that joins only that session's worker.
 4. Run two sessions concurrently with distinct fake synthesis payloads; assert no cross-session audio, queue consumption, stop, or shutdown interference.
 
 ## Affected interfaces, files, and artifacts
@@ -33,7 +33,7 @@ python -m pytest tests -q
 python -m py_compile streamlit_app.py streamlit_groq_lama_chromadb_RAG_ETTS.py
 ```
 
-Manual: submit three prompts with TTS on, toggle it off/on, and confirm one audio stream per answer with no deadlock.
+Runtime: in real Chromium and Streamlit, submit three synthetic prompts with local speech on, play each result, and toggle speech off/on. Confirm independent audio in two overlapping sessions, no playback on unrelated reruns, no deadlock, and bounded cleanup. Use native local synthesis without model-provider traffic.
 
 ## Closure gate, rollback, and commit boundary
 
