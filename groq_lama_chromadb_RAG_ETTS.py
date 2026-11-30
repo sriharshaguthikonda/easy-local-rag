@@ -22,6 +22,7 @@ import subprocess
 from pathlib import Path
 from chroma_hybrid_retrieval import ChromaAccessError, ChromaSelection
 from offline_search import reader_error_message
+from rag_config import chroma_target
 from urllib.parse import urljoin
 
 
@@ -38,7 +39,6 @@ import speech_recognition as sr
 from gtts import gTTS
 
 import asyncio
-import nest_asyncio
 
 from dotenv import load_dotenv
 
@@ -193,8 +193,6 @@ non_keywords = set(
 """
 
 
-# Apply the nest_asyncio patch
-nest_asyncio.apply()
 
 
 # Updated queue processing function
@@ -978,7 +976,7 @@ def main(
 
             searcher = search_documents
         try:
-            local_collection = collection_opener(CHROMADB_PATH, collection_name)
+            local_collection = collection_opener(*chroma_target(CHROMADB_PATH, collection_name))
         except ChromaAccessError as error:
             stdout.write(f"Offline search failed: {reader_error_message(error)}\n")
             return 1
@@ -1012,7 +1010,7 @@ def main(
     if collection_opener is None:
         collection_opener = _open_legacy_collection
     try:
-        collection = collection_opener(CHROMADB_PATH, collection_name)
+        collection = collection_opener(*chroma_target(CHROMADB_PATH, collection_name))
     except ChromaAccessError as error:
         stdout.write(f"Local collection unavailable: {reader_error_message(error)}\n")
         return 1

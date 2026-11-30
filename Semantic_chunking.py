@@ -1,17 +1,11 @@
 import os
-from tkinter import filedialog, Tk
 import re
 from bs4 import BeautifulSoup
 from multiprocessing import Pool, cpu_count
 from tqdm import tqdm
 import json
 import hashlib
-import nltk.data  # Import NLTK sentence tokenizer
 from semantic_text_splitter import TextSplitter
-
-# Initialize NLTK sentence tokenizer
-nltk.download("punkt")
-sentence_tokenizer = nltk.data.load("tokenizers/punkt/english.pickle")
 
 
 # Function to clean text from unwanted characters
@@ -143,6 +137,8 @@ def convert_html_to_json(directory_path):
 
 # Main function to handle folder selection and processing
 def main():
+    from tkinter import Tk, filedialog
+
     root = Tk()
     root.withdraw()  # Hide the main window
     directory_path = filedialog.askdirectory()  # Open the folder selection dialog

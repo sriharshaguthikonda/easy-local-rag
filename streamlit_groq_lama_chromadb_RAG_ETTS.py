@@ -17,6 +17,7 @@ import subprocess
 from pathlib import Path
 from chroma_hybrid_retrieval import ChromaAccessError
 from offline_search import reader_error_message
+from rag_config import chroma_target
 from urllib.parse import urljoin
 
 
@@ -701,7 +702,7 @@ collection = None
 
 def initialize_collection():
     global collection
-    collection = _open_backend_collection("./chroma", collection_name)
+    collection = _open_backend_collection(*chroma_target("./chroma", collection_name))
     return collection
 
 
@@ -790,7 +791,7 @@ def main(
 
             searcher = search_documents
         try:
-            local_collection = collection_opener("./chroma", collection_name)
+            local_collection = collection_opener(*chroma_target("./chroma", collection_name))
         except ChromaAccessError as error:
             stdout.write(f"Offline search failed: {reader_error_message(error)}\n")
             return 1
@@ -820,9 +821,9 @@ def main(
             return 0
 
     if collection_opener is None:
-        collection_opener = lambda _path, _name: _open_backend_collection()
+        collection_opener = _open_backend_collection
     try:
-        collection = collection_opener("./chroma", collection_name)
+        collection = collection_opener(*chroma_target("./chroma", collection_name))
     except ChromaAccessError as error:
         stdout.write(f"Local collection unavailable: {reader_error_message(error)}\n")
         return 1

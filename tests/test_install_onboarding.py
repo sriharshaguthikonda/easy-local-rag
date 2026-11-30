@@ -48,7 +48,7 @@ def test_csv_import_and_both_offline_cli_commands(tmp_path):
     }
     sidecar = csv_path.with_suffix(".csv.provenance.json")
     sidecar.write_text(json.dumps(provenance), encoding="utf-8")
-    settings = dict(EASY_RAG_CHROMA_PATH=str(tmp_path / "explicit-store"),
+    settings = dict(EASY_RAG_CHROMA_DIR=str(tmp_path / "explicit-store"),
                     EASY_RAG_CHROMA_COLLECTION="onboarding_docs")
     importer = ROOT / "Text_embeddings_to_chromadb_python.py"
 
@@ -63,6 +63,31 @@ def test_csv_import_and_both_offline_cli_commands(tmp_path):
         assert "onboarding lighthouse" in result.stdout
         assert "synthetic.html" in result.stdout
     assert not (tmp_path / "chroma").exists()
+    qt_probe = """
+import os
+from PyQt5.QtCore import QSettings
+from PyQt5.QtWidgets import QApplication
+from rag_gui import RAGChatGUI
+
+QSettings.setDefaultFormat(QSettings.IniFormat)
+for scope in (QSettings.UserScope, QSettings.SystemScope):
+    QSettings.setPath(QSettings.IniFormat, scope, os.getcwd())
+
+app = QApplication([])
+window = RAGChatGUI()
+assert window.collection is None
+window.chromadb_path_edit.setText(os.environ['EASY_RAG_CHROMA_DIR'])
+window.collection_combo.setCurrentText(os.environ['EASY_RAG_CHROMA_COLLECTION'])
+window.connect_chromadb(show_errors=False)
+assert window.collection.name == 'onboarding_docs'
+window.chat_input.setPlainText('onboarding lighthouse')
+window.search_only_btn.click()
+assert 'onboarding lighthouse' in window.context_display.toPlainText()
+assert window._last_offline_search_sources[0]['metadata']['file_name'] == 'synthetic.html'
+assert window.chat_worker is None
+window.close()
+"""
+    assert_success(run_python(tmp_path, "-c", qt_probe, QT_QPA_PLATFORM="offscreen", **settings))
 
 
 def test_watcher_indexes_html_without_legacy_dependencies(tmp_path):
@@ -83,7 +108,7 @@ builtins.__import__ = checked_import
 watcher.ollama.embeddings = lambda **kwargs: {'embedding': [1.0, 0.0, 0.0]}
 watcher.scan_initial_files('.', watcher.FileChangeHandler('.', 'scratch-vault.json'))
 """
-    settings = dict(EASY_RAG_CHROMA_PATH=str(tmp_path / "watcher-store"),
+    settings = dict(EASY_RAG_CHROMA_DIR=str(tmp_path / "watcher-store"),
                     EASY_RAG_CHROMA_COLLECTION="onboarding_watch")
     assert_success(run_python(tmp_path, "-c", code, **settings))
     result = run_python(tmp_path, ROOT / OFFLINE_COMMANDS[0], "--offline-search", "watchtower onboarding", **settings)

@@ -1,0 +1,57 @@
+[project]
+name = "easy-local-rag"
+version = "0.0.0"
+requires-python = ">=3.11,<3.12"
+dependencies = [
+    "chromadb==1.0.16",
+    "groq>=0.31.1,<1",
+    "gtts==2.5.4",
+    "jinja2>=3.1.6,<4",
+    "numpy>=1.26.4,<3",
+    "ollama==0.5.3",
+    "pydub==0.25.1",
+    "python-dotenv>=1.2.1,<2",
+    "speechrecognition>=3.14,<4",
+    "tokenizers>=0.22.1,<0.23",
+]
+
+[project.optional-dependencies]
+streamlit = [
+    "pandas>=2.2,<3",
+    "plotly>=6,<7",
+    "streamlit>=1.54,<2",
+    "wordcloud>=1.9.4,<2",
+]
+desktop = [
+    "pyqt5==5.15.11",
+    "rank-bm25==0.2.2",
+]
+ingest = [
+    "beautifulsoup4>=4.13.4,<5",
+    "nltk>=3.9.2,<4",
+    "nvidia-ml-py>=12.575.51,<14",
+    "semantic-text-splitter==0.27.0",
+    "tqdm>=4.67,<5",
+    "watchdog>=6,<8",
+]
+
+[dependency-groups]
+dev = [
+    "httpx>=0.27,<1",
+    "nest-asyncio==1.6.0",
+    "pytest>=9,<10",
+]
+
+[tool.uv]
+required-version = "==0.11.25"
+package = false
+no-build = true
+default-groups = []
+environments = [
+    "sys_platform == 'win32' and platform_machine == 'AMD64'",
+    "sys_platform == 'linux' and platform_machine == 'x86_64'",
+]
+required-environments = [
+    "sys_platform == 'win32' and platform_machine == 'AMD64'",
+    "sys_platform == 'linux' and platform_machine == 'x86_64'",
+]

@@ -1,21 +1,4 @@
-"""
-TODO: Milvus does not currently have native support for running directly on Windows without using Docker or WSL. The Milvus development team has indicated that they do not plan to add support for Windows directly at this time【9†source】【10†source】.
-
-If you want to install Milvus without Docker, you would typically need to use a Linux environment. However, if you want to run Milvus natively on Windows, your best option is to use Windows Subsystem for Linux (WSL) to create a Linux environment within Windows【9†source】【10†source】.
-
-Here are some general steps if you choose to use WSL:
-
-1. **Install WSL**: Enable WSL and install a Linux distribution from the Microsoft Store.
-
-2. **Install Milvus Dependencies**: Use the Linux terminal in WSL to install necessary dependencies like `etcd` and `MinIO`.
-
-3. **Install Milvus**: Follow the [Milvus documentation](https://milvus.io/docs/install_standalone-docker.md) for Linux installation, modifying any steps as necessary for the WSL environment.
-
-4. **Run Milvus**: Once everything is set up, you can run Milvus using the provided scripts in the distribution.
-
-Alternatively, you can continue using Docker on Windows as a workaround until native support becomes available.
-"""
-
+import argparse
 import csv
 import hashlib
 import json
@@ -28,7 +11,6 @@ from contextlib import contextmanager
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from tqdm import tqdm
-import winsound
 
 from chroma_hybrid_retrieval import (
     ChromaAccessError, open_selected_writer, open_writer_collection,
@@ -39,6 +21,8 @@ from embedding_contract import (
     EmbeddingContractError,
     validate_embedding_compatibility,
 )
+from dotenv import load_dotenv
+from rag_config import chroma_target
 """TODO 1: Update the `csv_path` variable to point to the location of your processed data CSV file."""
 """TODO 1: Update the `csv_path` variable to point to the location of your processed data CSV file."""
 """TODO 1: Update the `csv_path` variable to point to the location of your processed data CSV file."""
@@ -50,7 +34,8 @@ STORE_PATH = Path.cwd() / "chroma"
 
 
 def init_chromadb():
-    return open_writer_collection(STORE_PATH, collection_name, DEFAULT_EMBEDDING_MODEL)
+    path, name = chroma_target(STORE_PATH, collection_name)
+    return open_writer_collection(path, name, DEFAULT_EMBEDDING_MODEL)
 
 
 def _load_provenance(path):
@@ -250,16 +235,47 @@ def _write_csv_batches(open_destination, csv_path, batch_size):
         print(f"Inserted {len(ids)} records to ChromaDB", file=sys.stderr)
 
 
-def main():
+def _build_cli_parser():
+    parser = argparse.ArgumentParser(
+        description="Import a provenance-verified embedding CSV into local Chroma."
+    )
+    parser.add_argument(
+        "csv_path", nargs="?", help=f"CSV input (default: {csv_path})"
+    )
+    return parser
+
+
+def main(argv=None):
+    """Run an import, preserving the historical programmatic default path."""
+    args = _build_cli_parser().parse_args([] if argv is None else argv)
+    selected_csv = args.csv_path or csv_path
+    insert_batches_to_chromadb(None, selected_csv)
+    _best_effort_completion_beep()
+
+
+def _best_effort_completion_beep():
+    if os.name != "nt":
+        return
     try:
-        insert_batches_to_chromadb(None, csv_path)
-    except ChromaAccessError as error:
-        raise SystemExit(str(error)) from None
-    winsound.Beep(1000, 500)
+        import winsound
+        winsound.Beep(1000, 500)
+    except (ImportError, OSError, RuntimeError):
+        # Completion must not fail because a Windows terminal cannot beep.
+        return
+
+
+def _cli_main(argv=None):
+    try:
+        load_dotenv(override=False)
+        main(argv)
+    except (ChromaAccessError, EmbeddingContractError, ValueError, OSError) as error:
+        print(f"CSV import failed: {error}", file=sys.stderr)
+        return 2
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(_cli_main(sys.argv[1:]))
 
 
 """
