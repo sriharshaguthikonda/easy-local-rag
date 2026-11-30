@@ -2,42 +2,36 @@
 
 [Roadmap ledger](README.md)
 
-**Status:** OPEN. The [maintained Streamlit packet](../superpowers/plans/2026-11-30-issue-012-streamlit-tts-implementation.md) documents the verified gaps and frozen base.
+**Status:** CLOSED. The maintained Streamlit repair passed independent verification in [PR #88](https://github.com/sriharshaguthikonda/easy-local-rag/pull/88).
 **GitHub:** https://github.com/sriharshaguthikonda/easy-local-rag/issues/12
 **Labels / priority:** `priority:P1`, `type:bug`
 **Dependencies:** One-time maintained-Chroma exception approved on 30 November 2026. Full #22B governs future clients and retirement. Preserve the disabled-speech fast path.
 
-## Implementation slices
+## Maintained behavior
 
-1. Give each Streamlit session an owned queue, worker, and routing/session ID; never route audio through a process-global queue shared by sessions.
-2. Run asynchronous TTS with one worker-owned event loop, or make it synchronous inside that worker; do not call `asyncio.run()` per sentence in a long-lived worker.
-3. Add a session-owned stop signal, idempotent start, rerun/death recovery, and shutdown that joins only that session's worker.
-4. Run two sessions concurrently with distinct fake synthesis payloads; assert no cross-session audio, queue consumption, stop, or shutdown interference.
+Fresh opt-in prepares the first 800 characters of the latest accepted Groq answer on the Streamlit host. The owning browser presents a manual play control. Speech defaults to off for every session. Launch from the checkout root to load the included Streamlit configuration. The app disables speech if its audio WebSocket messages could enter the shared cache.
 
-## Affected interfaces, files, and artifacts
-
-- `streamlit_app.py`, `streamlit_groq_lama_chromadb_RAG_ETTS.py`, `kokoro_tts.py`, optional `tts_worker.py`, tests.
-- Runtime contract: no duplicate playback, deadlock, or leaked test thread over repeated reruns.
-
-## Concrete actions
-
-- Trace all thread creation sites; remove or isolate legacy global workers from the Streamlit path.
-- Cache or own the worker at session scope, store only simple routing/lifecycle state in session state, and provide clean session shutdown.
-- Add a small fake synthesis test rather than calling a live audio provider.
+The [maintained Streamlit packet](../superpowers/plans/2026-11-30-issue-012-streamlit-tts-implementation.md) records the historical defects, alternatives, acceptance criteria and frozen base.
 
 ## Verification
 
 ```powershell
 python -m pytest tests/test_streamlit_tts_worker_config.py -q
 python -m pytest tests -q
-python -m py_compile streamlit_app.py streamlit_groq_lama_chromadb_RAG_ETTS.py
+python -m py_compile streamlit_app.py streamlit_tts.py streamlit_groq_lama_chromadb_RAG_ETTS.py
 ```
 
-Runtime: in real Chromium and Streamlit, submit three synthetic prompts with local speech on, play each result, and toggle speech off/on. Confirm independent audio in two overlapping sessions, no playback on unrelated reruns, no deadlock, and bounded cleanup. Use native local synthesis without model-provider traffic.
+## Verification receipt
 
-## Closure gate, rollback, and commit boundary
+The [reviewed packet](https://github.com/sriharshaguthikonda/easy-local-rag/pull/86) and [separate activation](https://github.com/sriharshaguthikonda/easy-local-rag/pull/87) limited this repair to maintained Chroma. [PR #88](https://github.com/sriharshaguthikonda/easy-local-rag/pull/88) merged into the maintained branch at `00bcf5d85ec6e881e10364f7501bafc4b1d626a0` with frozen parent `4efa3674c7f4c49d8d58389116b862f28ae8306e` and reviewed head `2d82b28076b48e920a419473506a394ca1cccd68`. The merge tree matches the reviewed checkout.
 
-- **Maintained-path closure:** start is idempotent, stop/shutdown are session-owned and clean, reruns reuse that session's worker, the concurrent two-session isolation regression passes, and manual toggling produces no duplicate audio.
-- **Retirement closure (mutually exclusive):** remove TTS from maintained Streamlit controls and setup docs, prove no worker/queue starts from that path, and document any maintained TTS replacement with its own session isolation evidence.
-- **Rollback constraint:** retain a safe disabled-TTS path; do not restore unbounded daemon-thread creation.
-- **Commit:** `fix(#12): stabilize Streamlit TTS worker`.
+- RED `3522c00` reproduced the cached worker crossing session boundaries, legacy cloud consent authorizing work after an upgrade, and the missing lifecycle controls. A second RED capacity test showed that a saturated server still attempted to start another native driver. Both were corrected before final verification.
+- Each opted-in Streamlit session owns its newest accepted Groq answer, pending speech and latest clip. New turns, selection changes, successful conversation imports and speech disable revoke prior audio. A five-second observer lease and a 15-second synthesis deadline bound cleanup. A nonblocking four-driver limit caps host speech processes without queueing browser work across sessions.
+- Windows uses installed Microsoft desktop voices on the Streamlit host. Linux can use an installed eSpeak driver. Speech uses plain UTF-8 on the child's stdin, an allowlisted environment and a private temporary WAV. The worker reaps its child, removes temporary files and rejects malformed or silent output. Terminal and Qt have separate speech policies.
+- Chromium against Streamlit 1.37.1 on Windows used two independent browser contexts and a synthetic retrieval/provider fixture. The overlapping sessions played four distinct native PCM clips using explicit playback. The repeated run decoded nine audio WebSocket messages marked uncached, observed zero outbound browser requests, and confirmed no speech for a rejected answer or offline search. Closing one browser during a delayed native synthesis killed and reaped that process, removed its temporary directory and preserved the other session's clip. The same browser verified that an unsafe cache override disables speech while chat still works.
+- The exact detached head passed 679 network-denied tests, including native synthetic Chroma and actual child-process cases for deadline, lease expiry and orderly interpreter exit. An independent verifier passed 17 focused speech tests and produced a 3.184-second non-silent 22,050 Hz Windows SAPI clip. The worker completed, stopped and cleared its retained result. Five maintained modules compiled. The independent code reviewer cleared the corrected head. GitHub gitleaks passed.
+- Runtime evidence covers Windows. Linux eSpeak and other Streamlit releases remain unverified in this repair. A throttled background tab can let a pending speech lease expire. The maintained Chroma repair used synthetic evidence only. Production enrolment, #2, full #22/#22B, full #27 and the PostgreSQL migration retain their gates.
+
+## Rollback
+
+Disable the local speech toggle to retain text-only chat. A deployment can keep the cache guard and disable the speech option while leaving the text path available.
