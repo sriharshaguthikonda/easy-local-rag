@@ -2,10 +2,11 @@
 
 [Roadmap ledger](README.md)
 
-**Status:** OPEN — maintained Chroma hybrid search exceeds its capture bound on a real 212,592-chunk collection; the reviewed packet and a separate activation must merge before product edits.
+**Status:** OPEN — maintained Chroma hybrid search exceeds its capture bound on a real 212,592-chunk collection; the reviewed packet merged through [PR #93](https://github.com/sriharshaguthikonda/easy-local-rag/pull/93) and a separate activation must merge before product edits.
 **GitHub:** https://github.com/sriharshaguthikonda/easy-local-rag/issues/90
 **Labels / priority:** `priority:P0`, `type:perf`, `type:bug`
-**Dependencies:** Follow-up to the closed [#10](ISSUE-010-full-corpus-bm25.md) exception at the maintained tip `00bcf5d85ec6e881e10364f7501bafc4b1d626a0`. The [owner's request of 2026-11-30](https://github.com/sriharshaguthikonda/easy-local-rag/issues/90#issuecomment-7276335403) sequences it ahead of #16 while #2 remains open. The #11 embedding contract, the #7 reader guards, the #5/#13/#27 request and answer boundaries and the per-store lock stay in force. PostgreSQL migration and every #19–#25 gate are outside scope.
+**Dependencies:** Follow-up to the closed [#10](ISSUE-010-full-corpus-bm25.md) exception. The implementation base is the maintained tip `2a8749e28f8147be8e0f6266a473b79bd05f64ed` after the #16 merge. The [owner's request of 2026-11-30](https://github.com/sriharshaguthikonda/easy-local-rag/issues/90#issuecomment-7276335403) sequences it ahead of #16 while #2 remains open; #16 closed
+through [PR #94](https://github.com/sriharshaguthikonda/easy-local-rag/pull/94) before this activation. The #11 embedding contract, the #7 reader guards, the #5/#13/#27 request and answer boundaries and the per-store lock stay in force. PostgreSQL migration and every #19–#25 gate are outside scope.
 
 [Implementation packet](../superpowers/plans/2026-11-30-issue-090-persistent-lexical-index-implementation.md)
 
