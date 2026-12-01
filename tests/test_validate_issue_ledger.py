@@ -260,7 +260,7 @@ def test_real_canonical_corpus_matches_recorded_issue_states():
     expected_states = {
         "2": "OPEN", "5": "CLOSED", "6": "CLOSED", "7": "CLOSED", "8": "CLOSED", "9": "CLOSED",
         "10": "CLOSED", "11": "CLOSED", "12": "CLOSED", "13": "CLOSED", "14": "CLOSED", "15": "CLOSED",
-        "16": "OPEN", "17": "OPEN", "18": "OPEN", "19": "OPEN", "20": "OPEN", "21": "OPEN",
+        "16": "CLOSED", "17": "OPEN", "18": "OPEN", "19": "OPEN", "20": "OPEN", "21": "OPEN",
         "22": "OPEN", "23": "OPEN", "24": "OPEN", "25": "OPEN", "26": "OPEN", "27": "OPEN",
         "37": "CLOSED", "38": "CLOSED", "90": "OPEN",
     }
