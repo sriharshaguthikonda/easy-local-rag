@@ -8,6 +8,7 @@ from chroma_hybrid_retrieval import (
     search_collection, search_keywords,
 )
 from embedding_contract import EmbeddingContractError
+from rag_config import chroma_target
 import os
 
 
@@ -141,7 +142,7 @@ def _router_for_rewrite(router=None):
 def _ensure_collection():
     if collection is not None:
         return collection
-    return open_existing_collection("./chroma", collection_name)
+    return open_existing_collection(*chroma_target("./chroma", collection_name))
 
 
 def rewrite_input_and_generate_synonyms(original_input, *, router=None):

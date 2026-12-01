@@ -18,6 +18,7 @@ from generation_models import GenerationError, _cancel_requested, groq_router, o
 from chroma_hybrid_retrieval import ChromaAccessError, ChromaSelection
 from embedding_contract import EmbeddingContractError
 from offline_search import open_local_collection, reader_error_message, search_documents
+from rag_config import chroma_target
 from streamlit_tts import MAX_AUDIO_BYTES, MAX_SPEECH_CHARS, SpeechWorker
 from rag_prompting import (
     AnswerPreparationError,
@@ -53,10 +54,7 @@ def get_relevant_context_hybrid(prompt, **options):
 
 def chroma_configuration():
     """Return the explicitly configured local store without opening Chroma."""
-    return (
-        os.environ.get("EASY_RAG_CHROMA_DIR", "./chroma"),
-        os.environ.get("EASY_RAG_CHROMA_COLLECTION", "html_chunks_temp"),
-    )
+    return chroma_target("./chroma", "html_chunks_temp")
 
 
 def clear_search_evidence():
@@ -151,7 +149,7 @@ def _initialize_session():
         "current_citations": [],
         "favorite_responses": [],
         "tags": {},
-        "generation_provider": "groq",
+        "generation_provider": "offline",
         "strict_generation_model": False,
         "generation_routers": {},
         "generation_job": None,
@@ -704,11 +702,12 @@ def render_source_documents(metadata, cited_ids):
                 ):
                     open_file(file_path)
             with col2:
-                if st.button(
-                    "📋 Copy Path",
-                    key=f"copy_{citation_id}_{hash(str(file_path))}",
-                ):
-                    st.clipboard.write(str(file_path))
+                show_path = st.button(
+                    "📋 Show Path",
+                    key=f"show_path_{citation_id}_{hash(str(file_path))}",
+                )
+            if show_path:
+                st.code(str(file_path), language=None)
 
             st.markdown("**Excerpt:**")
             st.text(meta["document"])
@@ -980,4 +979,5 @@ def main():
 
 
 if __name__ == "__main__":
+    load_dotenv(Path(__file__).resolve().with_name(".env"))
     main()

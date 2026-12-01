@@ -274,6 +274,7 @@ def test_menu_refresh_keeps_saved_preference_and_separates_providers(
     app, display = load_streamlit_app
     app._initialize_session()
     monkeypatch.setattr(app, "load_dotenv", lambda: None)
+    display.session_state.generation_provider = "groq"
     display.session_state.generation_model_groq = "retired"
     refreshes = []
     menus = []

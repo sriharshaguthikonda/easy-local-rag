@@ -5,7 +5,6 @@ import json
 import io
 import threading
 import queue
-import asyncio
 from datetime import datetime
 from html import escape
 from pathlib import Path
@@ -36,11 +35,9 @@ import GUI_settings
 import GUI_theme
 import GUI_context
 
-import nest_asyncio
 from dotenv import load_dotenv
 import ollama
 
-nest_asyncio.apply()
 load_dotenv()
 
 

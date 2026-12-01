@@ -4,6 +4,8 @@
 !/.env.example
 /easyrag/
 /.venv/
+/.uv-bootstrap/
+/.scratch/
 /venv/
 
 # Python, test, coverage, and agent caches

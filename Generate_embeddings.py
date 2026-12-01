@@ -8,7 +8,6 @@ except ImportError:
 import time
 from tqdm import tqdm
 import ollama
-import torch
 import threading
 
 
@@ -25,7 +24,20 @@ TXT_EMBEDDINGS_FILE = os.path.join(EMBEDDINGS_DIR, "vault_embeddings.txt")
 UPDATED_VAULT_JSON_FILE = "vault.json"
 
 
+def _load_torch():
+    """Load Torch only for the legacy ``.pt`` conversion helpers."""
+    try:
+        import torch
+    except ImportError as error:
+        raise RuntimeError(
+            "Torch is required only for legacy .pt embedding conversion; "
+            "install the optional legacy embedding dependencies to use it."
+        ) from error
+    return torch
+
+
 def convert_pt_to_txt(pt_file, txt_file):
+    torch = _load_torch()
     embeddings = torch.load(pt_file)
     with open(txt_file, "w", encoding="utf-8") as f:
         for embedding in embeddings:
@@ -33,6 +45,7 @@ def convert_pt_to_txt(pt_file, txt_file):
 
 
 def convert_txt_to_pt(txt_file, pt_file):
+    torch = _load_torch()
     embeddings = []
     with open(txt_file, "r", encoding="utf-8") as f:
         for line in f:
@@ -49,6 +62,7 @@ def read_vault_data(json_file):
 
 # Function to save embeddings
 def save_embeddings(new_embeddings):
+    torch = _load_torch()
     os.makedirs(EMBEDDINGS_DIR, exist_ok=True)
     embeddings_file = os.path.join(EMBEDDINGS_DIR, PT_EMBEDDINGS_FILE)
     # Load existing embeddings if they exist
@@ -65,6 +79,7 @@ def save_embeddings(new_embeddings):
 
 # Function to load embeddings and file modification time
 def load_embeddings(vault_name):
+    torch = _load_torch()
     embeddings_file = os.path.join(EMBEDDINGS_DIR, f"{vault_name}_embeddings.pt")
     if os.path.exists(embeddings_file) and os.path.exists(MOD_TIME_FILE):
         embeddings = torch.load(embeddings_file)
@@ -143,9 +158,8 @@ def generate_embeddings(vault_data, vault_name, start_idx=0):
             # print(content, chunk_id)
 
             # Check GPU temperature before processing each content
-            while (
-                check_gpu_temperature() > 51
-            ):  # Adjust temperature threshold as needed
+            gpu_temp = check_gpu_temperature()
+            while gpu_temp is not None and gpu_temp > 51:  # Adjust threshold as needed
                 print(
                     RED
                     + "GPU temp is too high. Pausing Temperorily..."
@@ -153,6 +167,7 @@ def generate_embeddings(vault_data, vault_name, start_idx=0):
                     + "\n"
                 )
                 time.sleep(30)  # Sleep for 30 seconds before rechecking
+                gpu_temp = check_gpu_temperature()
             """
             if last_processed_chunk_id and chunk_id != last_processed_chunk_id:
                 continue  # Skip until the last processed chunk is found

@@ -290,7 +290,9 @@ def driver(output):
         'import pathlib, sys, time; '
         'pathlib.Path(sys.argv[1]).write_text(sys.argv[2]); time.sleep(8)'
     )
-    return [sys.executable, '-c', code, str(started), str(output)], None
+    # The Windows venv executable is a redirector. Use the base interpreter
+    # so the test owns the actual synthetic driver process, as production does.
+    return [sys._base_executable, '-c', code, str(started), str(output)], None
 
 speech._driver_command = driver
 worker = speech.SpeechWorker(lease_seconds=1.2)

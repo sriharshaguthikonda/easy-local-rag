@@ -429,7 +429,7 @@ def test_csv_preflight_precedes_destination_writes(monkeypatch, tmp_path, defect
     monkeypatch.setattr(importer, "init_chromadb", init)
     monkeypatch.setattr(importer, "csv_path", str(path))
     monkeypatch.setattr(importer, "STORE_PATH", str(tmp_path / "chroma"))
-    monkeypatch.setattr(importer.winsound, "Beep", Mock())
+    monkeypatch.setattr(importer, "_best_effort_completion_beep", Mock())
 
     with pytest.raises(ValueError):
         importer.main()
@@ -454,7 +454,7 @@ def test_csv_cannot_relabel_existing_destination(monkeypatch, tmp_path, count_fa
     monkeypatch.setattr(chromadb, "PersistentClient", lambda **_: client)
     monkeypatch.setattr(importer, "csv_path", str(path))
     monkeypatch.setattr(importer, "STORE_PATH", str(tmp_path / "chroma"))
-    monkeypatch.setattr(importer.winsound, "Beep", Mock())
+    monkeypatch.setattr(importer, "_best_effort_completion_beep", Mock())
     monkeypatch.setattr(
         importer, "open_writer_collection",
         lambda *args: open_collection_for_embedding_write(client, args[1], args[2]),
@@ -482,7 +482,7 @@ def check_valid_csv(monkeypatch, tmp_path, temp_chroma, existing):
         )
     monkeypatch.setattr(importer, "csv_path", str(path))
     monkeypatch.setattr(importer, "STORE_PATH", str(tmp_path / "chroma"))
-    monkeypatch.setattr(importer.winsound, "Beep", Mock())
+    monkeypatch.setattr(importer, "_best_effort_completion_beep", Mock())
     importer.main()
     importer.main()
     from chroma_hybrid_retrieval import open_existing_collection

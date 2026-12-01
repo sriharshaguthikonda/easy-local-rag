@@ -1,29 +1,43 @@
-# easy-local-rag — Agent Entry Point
+# Easy Local RAG agent entry point
 
-Working branch: `GUI-BM25-hyb-kkro-tkn-lmt-synms-mon-chngs-streamlit-chromadb-docs`
+Implement maintained Chroma changes on the
+`GUI-BM25-hyb-kkro-tkn-lmt-synms-mon-chngs-streamlit-chromadb-docs` branch. The [canonical issue ledger](https://github.com/sriharshaguthikonda/easy-local-rag/blob/main/docs/issues/README.md)
+lives on main. Check the active slot and the [open issues](https://github.com/sriharshaguthikonda/easy-local-rag/issues)
+before starting work.
 
-## Open Work
-See [TODO.md](TODO.md) for prioritized issues.
-Live query: `gh issue list --repo sriharshaguthikonda/easy-local-rag --state open`
+## Maintained commands
 
-## Source of Truth
-- Issues: https://github.com/sriharshaguthikonda/easy-local-rag/issues
-- Priority labels: `priority:P0` / `priority:P1` / `priority:P2`
-- Type labels: `type:bug` / `type:security` / `type:perf` / `type:enhancement` / `type:todo` / `type:dx`
+Follow the [setup guide](docs/setup.md) for Windows and Linux. Install only the
+extras you use. From the checkout, run:
 
-## Notes
-- Issue #2 code-path hardcoded keys were removed in this branch. **History still contains exposed keys**, so credential rotation and history cleanup remain required operational tasks.
-- ~7 entry points: CLI `localrag.py`, email RAG, Streamlit `streamlit_app.py`, PyQt `GUI_direct_search.py`, ingestion `Text_embeddings_to_chromadb_python.py`, watcher `monitor_file_changes_update_chromaDB.py`, vault writer.
-- Ingest model is hardcoded `mxbai-embed-large` via Ollama; query model must match (see #11) or vector space drifts silently.
-- ChromaDB collection metadata only contains `file_name` + `modification_time` — embeddings must be queried via `include=["embeddings"]`, not pulled from metadata (#6).
-- Branch name encodes WIP scope: GUI + BM25 hybrid + kokoro TTS + token limit + synonyms + monitor changes + Streamlit + ChromaDB docs. Many half-finished modules; check that `Identify_missing_chunks.py` / `deduplicate_ids_chromadb.py` are not used in the active flow.
+| Profile | Command |
+| --- | --- |
+| Base | `uv run --no-sync python groq_lama_chromadb_RAG_ETTS.py --offline-search "query"` |
+| Base | `uv run --no-sync python streamlit_groq_lama_chromadb_RAG_ETTS.py --offline-search "query"` |
+| `streamlit` | `uv run --no-sync python -m streamlit run streamlit_app.py` |
+| `desktop` | `uv run --no-sync python rag_gui.py` |
+| `ingest` | `uv run --no-sync python Text_embeddings_to_chromadb_python.py path/to/vectors.csv` |
+| `ingest` | `uv run --no-sync python monitor_file_changes_update_chromaDB.py` |
+| `ingest` | `uv run --no-sync python Vault_json_creation_from_HTMLs.py` |
 
-## Minimum Validation
-- `python -m pytest tests -q`
-- `python -m py_compile streamlit_app.py rag_gui.py GUI_direct_search.py`
+The HTML watcher requires an explicit source directory. The CSV importer requires
+a checksum-matched provenance sidecar. Keep the embedding-model contract and
+guarded Chroma readers and writers intact. Collection vectors come from
+`include=["embeddings"]`. Filename and modification time are document metadata.
+
+`GUI_*.py` and `context_retrieval.py` are implementation modules. Legacy
+`localrag.py`, the email CLI, the viewer gitlink, the Milvus, embedding and
+chunking demos, and old launchers are outside the supported setup.
+
+## Verification
+
+- `uv sync --python 3.11 --locked --no-build --all-extras --group dev`
+- `uv pip check`
+- `uv run --no-sync python -m pytest tests -q`
+- `uv run --no-sync python -m py_compile streamlit_app.py rag_gui.py GUI_direct_search.py`
 - `gh issue list --repo sriharshaguthikonda/easy-local-rag --state open`
 
-## Do Not Commit
-- `.env` or credential files
-- `__pycache__/`, `*.pyc`
-- local Chroma data under `chroma/` and generated vault files
+Use synthetic stores for native smoke tests. Follow the current
+[credential-history remediation issue](https://github.com/sriharshaguthikonda/easy-local-rag/issues/2)
+before any production use. Keep `.env`, credentials, `.venv`, local Chroma
+data, generated vaults, logs and Python bytecode out of Git.

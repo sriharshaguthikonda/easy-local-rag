@@ -99,9 +99,10 @@ def test_streamlit_apptest_fresh_sessions_share_configuration_without_writes(mon
 
     sessions = [AppTest.from_file(str(app_path)), AppTest.from_file(str(app_path))]
     for session in sessions:
-        session.session_state["generation_provider"] = "offline"
         session.run(timeout=30)
         assert not session.exception
+        assert session.session_state["generation_provider"] == "offline"
+        assert session.session_state["generation_routers"] == {}
 
     assert not store.exists()
 
@@ -116,3 +117,21 @@ def test_streamlit_apptest_fresh_sessions_share_configuration_without_writes(mon
         "ingest" in error.value.lower() or "select" in error.value.lower()
         for error in first.error
     )
+
+
+def test_streamlit_source_path_uses_native_copyable_output():
+    app = AppTest.from_string(
+        """
+        from streamlit_app import render_source_documents
+
+        render_source_documents(
+            [{"citation_id": 1, "file_path": "synthetic/example.html", "document": "Example"}],
+            [1],
+        )
+        """
+    ).run()
+    assert not app.code
+    button = next(button for button in app.button if button.label == "📋 Show Path")
+    button.click().run()
+    assert not app.exception
+    assert app.code[0].value == str(Path("synthetic/example.html"))

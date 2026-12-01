@@ -1,58 +1,75 @@
-# SuperEasy 100% Local RAG with Ollama + Email RAG
+# easy-local-rag
 
-For maintained GUI, Streamlit and CLI generation, see [request admission and verified model profiles](docs/request-admission.md).
+`easy-local-rag` is a local Chroma retrieval application. The maintained setup
+supports two guarded offline-search terminals, a PyQt desktop client, a
+Streamlit client, CSV ingestion, an explicit HTML watcher, and a standalone
+HTML-to-vault writer. A fresh install does not download a model, dataset, or
+credential and does not enroll a production provider.
 
-### YouTube Tutorials
-- https://www.youtube.com/watch?v=Oe-7dGDyzPM
-- https://www.youtube.com/watch?v=vFGng_3hDRk
-### Latest YouTube Updated Features
-[![IMAGE ALT TEXT HERE](https://img.youtube.com/vi/0X7raD1kISQ/0.jpg)](https://www.youtube.com/watch?v=0X7raD1kISQ)
-### Setup
-1. git clone https://github.com/AllAboutAI-YT/easy-local-rag.git
-2. cd dir
-3. pip install -r requirements.txt
-4. Install Ollama (https://ollama.com/download)
-5. ollama pull llama3 (etc)
-6. ollama pull mxbai-embed-large
-7. run upload.py (pdf, .txt, JSON)
-8. run localrag.py (with query re-write)
-9. run localrag_no_rewrite.py (no query re-write)
+## Maintained quick start
 
-### Maintained local Chroma setup
+The complete, reproducible setup—including pinned `uv`, Windows and Ubuntu
+commands, profiles, a checksum-verified synthetic CSV, Qt prerequisites,
+offline verification, watcher, vault, and optional LM Studio notes—is in
+[docs/setup.md](docs/setup.md).
 
-- Launch Qt with `python rag_gui.py`. Under **ChromaDB**, choose the directory containing `chroma.sqlite3`, enter or select the exact collection name, and click **Connect**. A new installation suggests the checkout's `chroma` directory and `html_chunks_text_in_documents`. Saved selections take precedence.
-- Launch Streamlit with `streamlit run streamlit_app.py`. Both search and generation use `EASY_RAG_CHROMA_DIR` and `EASY_RAG_CHROMA_COLLECTION`. Set them before launching Streamlit. The defaults are `./chroma` and `html_chunks_temp`. Use **Reconnect Chroma on next query** to retry a replaced selection.
-- In Streamlit Groq chat, **Enable local speech** prepares audio for the latest accepted answer. Use the browser's audio control to play it. Windows requires an installed Microsoft desktop voice. Linux requires `espeak-ng` or `espeak` on PATH. Local speech uses the system engine and sends no text to a speech service. Launch from the checkout root so `.streamlit/config.toml` keeps audio out of the shared message cache. When that cache setting is missing or too low, the speech toggle is disabled.
-- `python groq_lama_chromadb_RAG_ETTS.py --offline-search "query"` uses the checkout's `chroma` directory and `html_chunks_text_in_documents`. `python streamlit_groq_lama_chromadb_RAG_ETTS.py --offline-search "query"` uses `./chroma` and `html_chunks_temp`.
-- An empty installation needs an existing populated store or an explicit ingestion run. The maintained watcher and validated CSV importer default to `./chroma` and `html_chunks_text_in_documents`. The CSV importer requires its matching producer provenance sidecar. Point Streamlit at the collection you actually populated.
-- If a store is incompatible, use the Chroma version that created it or open a separate compatible store. Check local permissions for access failures and retry after an active operation finishes. Connecting and searching preserve collection metadata and do not apply schema migrations.
+The short form is:
 
-### Email RAG Setup
-1. git clone https://github.com/AllAboutAI-YT/easy-local-rag.git
-2. cd dir
-3. pip install -r requirements.txt
-4. Install Ollama (https://ollama.com/download)
-5. ollama pull llama3 (etc)
-6. ollama pull mxbai-embed-large
-7. set YOUR email logins in .env (for gmail create app password (video))
-9. python collect_emails.py to download your emails
-10. python emailrag2.py to talk to your emails
+```text
+# Windows: use the isolated bootstrap shown in docs/setup.md.
+# Ubuntu 24.04 x86_64: use the PEP 668-safe bootstrap shown in docs/setup.md.
+uv sync --python 3.11 --locked --no-build
+```
 
-### Latest Updates
-- Added Email RAG Support (v1.3)
-- Upload.py (v1.2)
-   - replaced /n/n with /n 
-- New embeddings model mxbai-embed-large from ollama (1.2)
-- Rewrite query function to improve retrival on vauge questions (1.2)
-- Pick your model from the CLI (1.1)
-  - python localrag.py --model mistral (llama3 is default) 
-- Talk in a true loop with conversation history (1.1)
-   
-### My YouTube Channel
-https://www.youtube.com/c/AllAboutAI
+For a local-only smoke test, set `EASY_RAG_CHROMA_DIR` and
+`EASY_RAG_CHROMA_COLLECTION` to one scratch store and collection, then follow
+the synthetic CSV walkthrough. It runs both guarded terminals with
+`--offline-search`, and does not initialize Groq or Ollama. The Qt client uses
+an explicit Chroma directory/collection selection; Streamlit starts on
+`127.0.0.1`, with usage statistics disabled, and begins in Offline search mode.
 
-### What is RAG?
-RAG is a way to enhance the capabilities of LLMs by combining their powerful language understanding with targeted retrieval of relevant information from external sources often with using embeddings in vector databases, leading to more accurate, trustworthy, and versatile AI-powered applications
+## Maintained entry points
 
-### What is Ollama?
-Ollama is an open-source platform that simplifies the process of running powerful LLMs locally on your own machine, giving users more control and flexibility in their AI projects. https://www.ollama.com
+- `groq_lama_chromadb_RAG_ETTS.py --offline-search QUERY` — guarded CLI terminal;
+  provider modes require an explicitly configured, reviewed deployment.
+- `streamlit_groq_lama_chromadb_RAG_ETTS.py --offline-search QUERY` — guarded
+  Streamlit backend terminal.
+- `rag_gui.py` — PyQt client; choose an existing store and collection, then use
+  **Search Only** for provider-free retrieval.
+- `streamlit_app.py` — Streamlit client; starts in **Offline search**. Choose a
+  configured provider explicitly to use its catalogue or generate answers.
+- `Text_embeddings_to_chromadb_python.py CSV` — provenance-checked CSV writer.
+- `monitor_file_changes_update_chromaDB.py` — explicit existing-folder HTML
+  watcher; set `EASY_RAG_MONITOR_DIR` first.
+- `Vault_json_creation_from_HTMLs.py` — explicit local HTML vault builder; set
+  `EASY_RAG_VAULT_SOURCE_DIR` and prepare the pinned `punkt_tab` asset first.
+
+`context_retrieval.py`, `GUI_*.py`, and the Streamlit backend helpers are
+internal implementation modules. The canonical runtime settings are
+`EASY_RAG_CHROMA_DIR` and `EASY_RAG_CHROMA_COLLECTION`; set both together when
+sharing a scratch store between clients. The reader and writer retain their
+historical fallback collection names when these variables are empty, so an
+explicit pair is safest.
+
+## Security boundary
+
+`.env` and `.env.*` are ignored. Use placeholders only and never commit a
+credential. Keys found in repository history still require the separate
+[#2 rotation and history-remediation work](docs/issues/ISSUE-002-rotate-groq-keys.md);
+installation documentation does not close that gate. See the maintained
+[request-admission policy](docs/request-admission.md) before enabling any
+provider.
+
+## Historical paths
+
+The old unversioned `requirements.txt` and `requirements-dev.txt` are not
+supported inputs; use `pyproject.toml` and the hash-bearing `uv.lock`. Docker,
+Torch-heavy embedding demos, Milvus, PostgreSQL, old Windows launchers,
+email/legacy Ollama terminals, backup scripts, data inspection scripts, and the
+`chroma-viewer` gitlink are outside the supported setup. Use the guarded
+terminals in place of `localrag.py` and `localrag_no_rewrite.py`, and the Qt or
+Streamlit source view to inspect search results. The optional `lmstudio_runtime/`
+has its own Node 22/npm lock and a Windows synthetic-proof path.
+
+The maintained policy and entry-point boundary are recorded in
+[docs/decisions/0003-maintained-entry-points.md](docs/decisions/0003-maintained-entry-points.md).

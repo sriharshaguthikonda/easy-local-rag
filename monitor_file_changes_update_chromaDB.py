@@ -1,4 +1,5 @@
 import os
+import sys
 import time
 import logging
 from watchdog.observers import Observer
@@ -8,20 +9,16 @@ from pathlib import Path
 # Import the required functions
 import ollama
 import json
+from dotenv import load_dotenv
 
 from chroma_hybrid_retrieval import (
     ChromaAccessError, open_writer_collection, persistent_selection, watcher_chunks,
 )
-from rag_config import get_optional_path, get_path
+from rag_config import chroma_target, get_optional_path
 from embedding_contract import DEFAULT_EMBEDDING_MODEL
 
 RED = "\033[91m"
 RESET_COLOR = "\033[0m"
-
-
-# Debugging: Print the current working directory and the module path
-print("Current working directory:", os.getcwd())
-print("Generate_embeddings module path:", os.path.abspath("Generate_embeddings.py"))
 
 
 vault_embeddings = []
@@ -64,8 +61,9 @@ class FileChangeHandler(FileSystemEventHandler):
     def _get_writer_collection(self):
         """Cache a successful selection so failed opens remain retryable."""
         if self._writer_collection is None:
+            store_path, selected_collection = chroma_target(STORE_PATH, collection_name)
             self._writer_collection = open_writer_collection(
-                STORE_PATH, collection_name, DEFAULT_EMBEDDING_MODEL,
+                store_path, selected_collection, DEFAULT_EMBEDDING_MODEL,
             )
         return self._writer_collection
 
@@ -233,21 +231,17 @@ def scan_initial_files(folder_path, handler):
 
 def monitor_folder(folder_path):
     """Set up initial indexing and watch for eligible changes."""
-    import nltk
-
-    nltk_data_path = get_optional_path("EASY_RAG_NLTK_DATA")
-    if nltk_data_path and str(nltk_data_path) not in nltk.data.path:
-        nltk.data.path.append(str(nltk_data_path))
-    try:
-        nltk.data.find("tokenizers/punkt_tab")
-    except LookupError:
-        nltk.download("punkt_tab")
+    selected_folder = Path(folder_path).expanduser().resolve()
+    if not selected_folder.is_dir():
+        raise FileNotFoundError(
+            f"EASY_RAG_MONITOR_DIR must point to an existing directory: {selected_folder}"
+        )
     logging.info(f"Starting to monitor folder: {folder_path}")
-    handler = FileChangeHandler(folder_path)
-    scan_initial_files(folder_path, handler)
+    handler = FileChangeHandler(str(selected_folder))
+    scan_initial_files(str(selected_folder), handler)
 
     observer = Observer()
-    observer.schedule(handler, folder_path, recursive=True)
+    observer.schedule(handler, str(selected_folder), recursive=True)
     observer.start()
 
     try:
@@ -259,16 +253,28 @@ def monitor_folder(folder_path):
     observer.join()
 
 
+def main():
+    load_dotenv(override=False)
+    configured_folder = get_optional_path("EASY_RAG_MONITOR_DIR")
+    if configured_folder is None:
+        print(
+            "EASY_RAG_MONITOR_DIR must be set to an existing directory before the watcher can scan.",
+            file=sys.stderr,
+        )
+        return 2
+    if not configured_folder.is_dir():
+        print(
+            f"EASY_RAG_MONITOR_DIR must point to an existing directory: {configured_folder}",
+            file=sys.stderr,
+        )
+        return 2
+    try:
+        monitor_folder(configured_folder)
+    except (FileNotFoundError, NotADirectoryError, OSError, ChromaAccessError) as error:
+        print(f"Watcher failed: {error}", file=sys.stderr)
+        return 2
+    return 0
+
+
 if __name__ == "__main__":
-    # Specify the folder you want to monitor
-    FOLDER_TO_MONITOR = str(
-        get_path("EASY_RAG_MONITOR_DIR", Path.home() / "Google Drive")
-    )
-
-    # Start monitoring the folder
-    monitor_folder(FOLDER_TO_MONITOR)
-
-    # Beep to indicate the script has ended
-    import winsound
-
-    winsound.Beep(1000, 500)  # Frequency: 1000 Hz, Duration: 500 ms
+    raise SystemExit(main())
