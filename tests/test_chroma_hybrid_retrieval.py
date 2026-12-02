@@ -87,6 +87,38 @@ def test_duplicate_ids_fail_instead_of_returning_partial_lexical_results():
         hybrid.capture(target, "needle")
 
 
+def test_persistent_lexical_candidates_skip_the_full_corpus_page_scan():
+    """A warm unfiltered lexical search hydrates only indexed candidates."""
+    import chroma_hybrid_retrieval as hybrid
+
+    class PersistentIndex:
+        def __init__(self):
+            self.queries = []
+
+        def search(self, match, limit):
+            self.queries.append((match, limit))
+            return {"needle": -2.0}
+
+        def document(self, chunk_id):
+            return "needle evidence" if chunk_id == "needle" else None
+
+    def get(*, ids=None, **_kwargs):
+        if ids is None:
+            raise AssertionError("a warm persistent lexical search scanned the corpus")
+        assert ids == ["needle"]
+        return {
+            "ids": ["needle"],
+            "documents": ["needle evidence"],
+            "metadatas": [{"file_name": "needle.txt"}],
+        }
+
+    index = PersistentIndex()
+    target = SimpleNamespace(id="synthetic", get=get)
+    rows = hybrid.capture(target, "needle", persistent=index)
+    assert [row["chunk_id"] for row in rows] == ["needle"]
+    assert index.queries == [('"needle"', 50)]
+
+
 @pytest.mark.parametrize("space, expected", [
     ("l2", {"a": 1.0, "b": 5.0}),
     ("cosine", {"a": 0.0, "b": 1.0}),
