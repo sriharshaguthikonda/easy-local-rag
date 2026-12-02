@@ -61,6 +61,9 @@ def test_change_between_preflight_and_capture_blocks_vector_query(monkeypatch, t
         query=Mock(), count=lambda: 1,
     )
     opener = Mock(side_effect=[first, second])
+    monkeypatch.setattr(
+        hybrid, "_open_catalog", Mock(side_effect=hybrid.lexical.LexicalIndexError("layout")),
+    )
     monkeypatch.setattr(hybrid, "_open_selection", opener)
     monkeypatch.setattr(hybrid, "store_lock", lambda _path: nullcontext())
     embed = Mock(return_value=[1, 0])
@@ -92,6 +95,8 @@ def test_persistent_lexical_candidates_skip_the_full_corpus_page_scan():
     import chroma_hybrid_retrieval as hybrid
 
     class PersistentIndex:
+        oversized = 0
+
         def __init__(self):
             self.queries = []
 
@@ -117,6 +122,29 @@ def test_persistent_lexical_candidates_skip_the_full_corpus_page_scan():
     rows = hybrid.capture(target, "needle", persistent=index)
     assert [row["chunk_id"] for row in rows] == ["needle"]
     assert index.queries == [('"needle"', 50)]
+
+
+def test_persistent_hybrid_search_uses_one_capture_operation(monkeypatch):
+    import chroma_hybrid_retrieval as hybrid
+
+    operations = []
+
+    def operation(name, selection, **kwargs):
+        operations.append((name, selection, kwargs))
+        return ["captured"]
+
+    monkeypatch.setattr(hybrid, "_run_operation", operation)
+    monkeypatch.setattr(hybrid, "store_lock", lambda _path: nullcontext())
+    monkeypatch.setattr(
+        hybrid, "_catalog_facts", lambda _selection: ("collection", {"embedding_model": "fixture"}, 1),
+    )
+    result = hybrid._search_persistent(
+        {"path": "synthetic", "expected_id": "collection"}, "needle", "fixture",
+        lambda: [1.0, 0.0], {"vector_weight": 1, "lexical_weight": 1},
+    )
+    assert result == ["captured"]
+    assert [name for name, _selection, _kwargs in operations] == ["capture"]
+    assert operations[0][2]["options"]["embedding"] == [1.0, 0.0]
 
 
 @pytest.mark.parametrize("space, expected", [

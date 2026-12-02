@@ -34,6 +34,15 @@ def synthetic_collection(metadata=None, count=1):
     return target
 
 
+def stub_native_reader(monkeypatch, hybrid, target):
+    def unsupported_catalog(_selection):
+        raise hybrid.lexical.LexicalIndexError("layout")
+
+    monkeypatch.setattr(hybrid, "_open_catalog", unsupported_catalog)
+    monkeypatch.setattr(hybrid, "_ensure_lexical", lambda _selection: None)
+    monkeypatch.setattr(hybrid, "_open_selection", lambda _selection: target)
+
+
 def stub_embeddings(monkeypatch, dimensions=2):
     embed = Mock(return_value={"embedding": [1.0] + [0.0] * (dimensions - 1)})
     monkeypatch.setattr(ollama, "embeddings", embed)
@@ -179,7 +188,7 @@ def test_direct_gui_checks_selected_model(monkeypatch, capsys, tmp_path, mode, s
     if state == "unreadable":
         target.count.side_effect = RuntimeError("count unavailable")
     embed = stub_embeddings(monkeypatch, dimensions=3 if state == "different-dimension" else 2)
-    monkeypatch.setattr(hybrid, "_open_selection", lambda _selection: target)
+    stub_native_reader(monkeypatch, hybrid, target)
     args = dict(
         path=str(tmp_path), col_name=target.name, query="needle", rewritten_input="needle",
         synonym_dict={}, embedding_model=settings["embedding_model"], top_k=5, alpha=.5,
@@ -246,7 +255,7 @@ def test_gui_chat_and_helper_reject_incompatible_model(monkeypatch, capsys, tmp_
             "ids": ["chunk-id"], "documents": ["needle"], "metadatas": [{"file_name": "a"}],
         }
     embed = stub_embeddings(monkeypatch, dimensions=3 if state == "different-dimension" else 2)
-    monkeypatch.setattr(hybrid, "_open_selection", lambda _selection: target)
+    stub_native_reader(monkeypatch, hybrid, target)
     monkeypatch.setattr(gui, "validate_existing_collection", lambda *_args, **_kwargs: None)
 
     def run(args, **kwargs):
