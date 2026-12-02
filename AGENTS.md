@@ -41,3 +41,11 @@ Use synthetic stores for native smoke tests. Follow the current
 [credential-history remediation issue](https://github.com/sriharshaguthikonda/easy-local-rag/issues/2)
 before any production use. Keep `.env`, credentials, `.venv`, local Chroma
 data, generated vaults, logs and Python bytecode out of Git.
+
+## Derived lexical cache
+
+The maintained Chroma lexical cache is derived state, outside the Chroma
+directory. It indexes document text, so treat it as local corpus data. Its
+location, deletion procedure and privacy-safe benchmark commands are in
+[`docs/lexical-index.md`](docs/lexical-index.md). Do not add it, timing output,
+or real-store receipts to Git.

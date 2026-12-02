@@ -1,5 +1,9 @@
 # easy-local-rag
 
+For the maintained Chroma lexical cache, including deletion, data handling and
+benchmark commands for synthetic data and disposable Chroma copies, see
+[docs/lexical-index.md](docs/lexical-index.md).
+
 `easy-local-rag` is a local Chroma retrieval application. The maintained setup
 supports two guarded offline-search terminals, a PyQt desktop client, a
 Streamlit client, CSV ingestion, an explicit HTML watcher, and a standalone
