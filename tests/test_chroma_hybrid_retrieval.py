@@ -107,6 +107,10 @@ def test_persistent_lexical_candidates_skip_the_full_corpus_page_scan():
         def document(self, chunk_id):
             return "needle evidence" if chunk_id == "needle" else None
 
+        def documents(self, chunk_ids):
+            assert list(chunk_ids) == ["needle"]
+            yield "needle", "needle evidence"
+
     def get(*, ids=None, **_kwargs):
         if ids is None:
             raise AssertionError("a warm persistent lexical search scanned the corpus")
