@@ -412,6 +412,7 @@ def test_capture_retries_candidate_loss_only_after_a_revision_change(store, monk
     _add(store, 20)
     _ensure_for(store)
     selection = _selection(store)
+    monkeypatch.setattr(hybrid, "_open_selection", lambda _selection: store)
     options = {"query": "tok1", **LEXICAL_ONLY}
     transient = "Chroma returned incomplete evidence for the captured candidate IDs."
     calls = []
@@ -433,6 +434,7 @@ def test_capture_preserves_stable_candidate_errors_and_size_limits(store, monkey
     _add(store, 20)
     _ensure_for(store)
     selection = _selection(store)
+    monkeypatch.setattr(hybrid, "_open_selection", lambda _selection: store)
     options = {"query": "tok1", **LEXICAL_ONLY}
     calls = []
 
