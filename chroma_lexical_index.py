@@ -839,7 +839,7 @@ def _current(directory, collection_id, revision, catalog, native, fallback_rows,
     if not path.is_file():
         return None
     try:
-        index = LexicalIndex.open(path, write=True, cache_kib=BUILD_CACHE_KIB,
+        index = LexicalIndex.open(path, write=True, cache_kib=QUERY_CACHE_KIB,
                                   max_index_bytes=max_index_bytes, deadline=deadline)
     except LexicalIndexError as error:
         if error.reason not in {"corrupt", "io", "duplicate"}:

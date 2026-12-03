@@ -724,10 +724,22 @@ def test_busy_catalog_keeps_the_existing_code_and_marks_nothing(store, monkeypat
 def test_hydration_guard_rejects_an_index_that_disagrees_with_the_store(store):
     _add(store, 30)
     assert indexed(store, "tok1")
+    selected = {row["chunk_id"] for row in indexed(store, "tok1")}
+    # The persistent capture window is at least 50, so this 30-row collection
+    # hydrates every vector candidate even though only top_k + additional rows
+    # are returned.  Tamper a hydrated lower-ranked row, not a final result.
     with closing(sqlite3.connect(index_path(store))) as database:
-        victim = database.execute("SELECT chunk_id FROM rows ORDER BY rowid LIMIT 1").fetchone()[0]
-        database.execute("UPDATE rows SET document = ? WHERE chunk_id = ?", ("tampered tok1 tok1", victim))
+        victim = database.execute(
+            "SELECT chunk_id FROM rows WHERE chunk_id NOT IN (%s) ORDER BY rowid LIMIT 1"
+            % ",".join("?" * len(selected)), tuple(selected),
+        ).fetchone()[0]
+        assert victim not in selected
+        database.execute(
+            "UPDATE rows SET document = document || ' indexdriftuniqueqz7' WHERE chunk_id = ?",
+            (victim,),
+        )
         database.commit()
+    assert victim not in {row["chunk_id"] for row in reference(store, "tok1")}
     assert indexed(store, "tok1") == reference(store, "tok1")
     assert (index_dir(store) / "no-direct-read").is_file()
     matches_reference(store, "direct reads rejected", exact=True, filters=True)

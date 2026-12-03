@@ -60,6 +60,10 @@ class _CandidateUnavailable(RetrievalError):
     """A candidate disappeared while the native result was being hydrated."""
 
 
+class _HydratedDocumentMismatch(RetrievalError):
+    """A native hydrated document disagreed with the persistent index."""
+
+
 class ChromaAccessError(RetrievalError):
     """A local store operation failed with a safe, actionable diagnostic."""
 
@@ -668,11 +672,10 @@ def _capture_once(selection, embedding_model, options, stamp):
                 if not lexical.current(stamp, catalog):
                     return _RETRY
                 index = lexical.LexicalIndex.open(stamp.path)
+                mismatch = False
                 try:
                     try:
                         rows = capture(collection, persistent=index, catalog=catalog, **options)
-                        indexed = dict(index.documents([row["chunk_id"] for row in rows]))
-                        mismatch = any(indexed.get(row["chunk_id"]) != row["document"] for row in rows)
                     except _CandidateUnavailable:
                         # A native writer may delete a candidate after ranks
                         # were computed.  Retry only when the existing closing
@@ -681,6 +684,14 @@ def _capture_once(selection, embedding_model, options, stamp):
                         if not lexical.current(stamp, catalog):
                             return _RETRY
                         raise
+                    except _HydratedDocumentMismatch:
+                        # A stable disagreement means direct catalog reads are
+                        # not trustworthy for this layout.  If the source
+                        # moved during hydration, retry the snapshot without
+                        # rejecting a layout that may still be valid.
+                        if not lexical.current(stamp, catalog):
+                            return _RETRY
+                        mismatch = True
                 finally:
                     index.close()
                 if mismatch:
@@ -1060,7 +1071,7 @@ def _indexed_candidates(collection, persistent, catalog, match, embedding, windo
     return vectors, ranks
 
 
-def _hydrate(collection, vectors, lexical, include_embeddings, deadline):
+def _hydrate(collection, vectors, lexical, include_embeddings, deadline, persistent=None):
     requested = list(dict.fromkeys([*vectors, *lexical]))
     collection_id = str(collection.id)
     evidence = {}
@@ -1097,6 +1108,21 @@ def _hydrate(collection, vectors, lexical, include_embeddings, deadline):
                     evidence[key]["embedding"] = list(map(float, vector))
                 if key in lexical:
                     evidence[key]["bm25_score"] = lexical[key]
+            if persistent is not None:
+                native_documents = {
+                    key: evidence[key]["document"] for key in values["ids"]
+                }
+                seen = set()
+                for key, indexed_document in persistent.documents(native_documents):
+                    if key not in native_documents or native_documents[key] != indexed_document:
+                        raise _HydratedDocumentMismatch(
+                            "The persistent lexical index disagrees with Chroma documents."
+                        )
+                    seen.add(key)
+                if seen != set(native_documents):
+                    raise _HydratedDocumentMismatch(
+                        "The persistent lexical index is missing a hydrated Chroma document."
+                    )
     if len(evidence) != len(requested):
         raise _CandidateUnavailable("Chroma returned incomplete evidence for the captured candidate IDs.")
     _check_time(deadline)
@@ -1215,7 +1241,7 @@ def capture(
         collection, query, embedding, window, lexical_weight, where,
         filter_text.strip().casefold(), deadline, persistent, catalog,
     )
-    evidence = _hydrate(collection, vectors, lexical, bool(additional), deadline)
+    evidence = _hydrate(collection, vectors, lexical, bool(additional), deadline, persistent=persistent)
     ranked = fuse_candidates(
         (evidence[key] for key in _ordered_distances(vectors)),
         (evidence[key] for key in lexical),
