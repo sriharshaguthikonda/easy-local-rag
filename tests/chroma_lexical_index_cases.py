@@ -285,6 +285,101 @@ collection.update(ids=["row-00001"], documents=["externallexeme replaces"], embe
     assert "row-00000" not in {row["chunk_id"] for row in indexed(store, "row-00000", **LEXICAL_ONLY)}
 
 
+def test_sparse_reconcile_hydrates_new_sequences_and_uses_ids_for_same_count_replacement(store, monkeypatch):
+    keys = _add(store, 80)
+    stamp = _ensure_for(store)
+    with lexical.LexicalIndex.open(stamp.path) as index:
+        previous_revision = index.revision
+        previous_rowid = index.connection.execute(
+            "SELECT rowid FROM rows WHERE chunk_id = ?", (keys[0],),
+        ).fetchone()[0]
+
+    # If the old all-document source were selected, this deliberately invalid
+    # statement would fail.  A confirmed direct index should use only rows
+    # whose native sequence is newer than its persisted watermark.
+    monkeypatch.setattr(lexical, "DIRECT_ROWS", "SELECT this_is_not_a_source")
+    _remote("""
+collection = client.get_collection(sys.argv[2], embedding_function=None)
+collection.add(ids=["sparse-new"], documents=["sparse token"], embeddings=[[0.0, 1.0]],
+               metadatas=[{"file_name": "sparse.txt"}])
+""", path_of(store), store.name)
+    updated = _ensure_for(store)
+    assert updated.revision[1] > previous_revision[1]
+    with lexical.LexicalIndex.open(updated.path) as index:
+        assert index.connection.execute(
+            "SELECT document FROM rows WHERE chunk_id = 'sparse-new'",
+        ).fetchone()[0] == "sparse token"
+        assert index.connection.execute(
+            "SELECT rowid FROM rows WHERE chunk_id = ?", (keys[0],),
+        ).fetchone()[0] == previous_rowid
+
+    # Deleting one ID and adding another leaves COUNT unchanged.  The source
+    # ID anti-join must still remove the old row while the sequence filter
+    # hydrates the new one.
+    _remote("""
+collection = client.get_collection(sys.argv[2], embedding_function=None)
+collection.delete(ids=[sys.argv[3]])
+collection.add(ids=["same-count-new"], documents=["same count token"], embeddings=[[0.0, 1.0]],
+               metadatas=[{"file_name": "replacement.txt"}])
+""", path_of(store), store.name, keys[1])
+    replaced = _ensure_for(store)
+    with lexical.LexicalIndex.open(replaced.path) as index:
+        ids = {row[0] for row in index.connection.execute("SELECT chunk_id FROM rows")}
+    assert keys[1] not in ids and "same-count-new" in ids
+    monkeypatch.undo()
+
+    # A metadata-only write advances the source watermark but leaves the
+    # document unchanged.  Reconcile directly with a guard trigger so an
+    # accidental document UPDATE (and its FTS trigger) fails this case.
+    _remote("""
+collection = client.get_collection(sys.argv[2], embedding_function=None)
+collection.update(ids=[sys.argv[3]], metadatas=[{"file_name": "metadata-only.txt"}])
+""", path_of(store), store.name, keys[2])
+    selection = _selection(store)
+    with hybrid._open_catalog(selection) as catalog, lexical.LexicalIndex.open(
+        replaced.path, write=True, max_index_bytes=hybrid.MAX_INDEX_BYTES,
+    ) as index:
+        before_metadata_rowid = index.connection.execute(
+            "SELECT rowid FROM rows WHERE chunk_id = ?", (keys[2],),
+        ).fetchone()[0]
+        index.connection.execute(
+            "CREATE TRIGGER reject_document_update BEFORE UPDATE OF document ON rows "
+            "BEGIN SELECT RAISE(ABORT, 'unexpected document update'); END"
+        )
+        revision = catalog.revision(str(store.id))
+        assert lexical.reconcile(
+            index, catalog, lambda: iter(()), hybrid.MAX_CHUNK_BYTES, str(store.id), None,
+            expected_revision=revision, direct_verified=True,
+        ) == 0
+        assert index.connection.execute(
+            "SELECT rowid FROM rows WHERE chunk_id = ?", (keys[2],),
+        ).fetchone()[0] == before_metadata_rowid
+        index.connection.execute("DROP TRIGGER reject_document_update")
+    assert _ensure_for(store).revision == revision
+
+
+def test_mixed_sequence_rows_fall_back_to_full_comparison(store, monkeypatch):
+    _add(store, 12)
+    stamp = _ensure_for(store)
+    with sqlite3.connect(path_of(store) + "/chroma.sqlite3") as database:
+        database.execute(
+            "UPDATE embeddings SET seq_id = CAST(seq_id AS BLOB) WHERE embedding_id = ?",
+            ("row-00000",),
+        )
+        database.commit()
+
+    # Keep the legacy full source available, but make sparse hydration fail if
+    # the mixed sequence shape is incorrectly treated as incremental-safe.
+    monkeypatch.setattr(lexical, "DIRECT_INCREMENTAL_PENDING", "SELECT unsupported_sparse_source")
+    _add(store, 1, start=1000, tag="mixed")
+    updated = _ensure_for(store)
+    assert updated.revision[1] > stamp.revision[1]
+    with lexical.LexicalIndex.open(updated.path) as index:
+        assert index.connection.execute(
+            "SELECT document FROM rows WHERE chunk_id = 'row-01000'",
+        ).fetchone()[0]
+
+
 def test_revision_follows_every_mutation_and_ignores_readers(store):
     keys = _add(store, 6)
 

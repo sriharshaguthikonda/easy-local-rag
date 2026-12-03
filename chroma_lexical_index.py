@@ -11,6 +11,7 @@ layout before they are trusted; on any mismatch the store is marked for that
 layout and later builds use the supported API instead.
 """
 import hashlib
+from importlib.metadata import PackageNotFoundError, version as package_version
 import json
 import os
 from pathlib import Path
@@ -31,6 +32,10 @@ PROBE_ROWS = 32
 BATCH = 512
 PROGRESS_OPS = 50_000
 STATE_DIRECTORY = ("easy-local-rag", "lexical-index")
+try:
+    _CHROMA_VERSION = package_version("chromadb")
+except PackageNotFoundError:
+    _CHROMA_VERSION = ""
 
 TABLES = (
     "collections", "databases", "tenants", "collection_metadata", "segments",
@@ -60,12 +65,39 @@ DIRECT_ROWS = (
     "FROM store.embeddings e LEFT JOIN store.embedding_fulltext_search f ON f.rowid = e.id "
     "WHERE e.segment_id = ?"
 )
-DIRECT_IDS = "SELECT embedding_id FROM store.embeddings WHERE segment_id = ?"
+# Chroma 1.0.16 assigns an integer sequence to every metadata row.  A
+# published index whose direct reads have already been confirmed can use that
+# sequence as a sparse change feed.  The source ID anti-join remains mandatory:
+# sequence numbers have gaps and a delete followed by an add can preserve the
+# collection count.
+DIRECT_INCREMENTAL_PENDING = (
+    "INSERT OR REPLACE INTO temp.pending (chunk_id, document) "
+    "SELECT e.embedding_id AS chunk_id, COALESCE(f.string_value, '') AS document "
+    "FROM store.embeddings e LEFT JOIN store.embedding_fulltext_search f ON f.rowid = e.id "
+    "WHERE e.segment_id = ? AND typeof(e.seq_id) = 'integer' AND e.seq_id > ? "
+    "AND NOT EXISTS (SELECT 1 FROM main.rows r "
+    "WHERE r.chunk_id = e.embedding_id AND r.document = COALESCE(f.string_value, ''))"
+)
+DIRECT_MISSING = (
+    "INSERT OR IGNORE INTO temp.missing (chunk_id) SELECT r.chunk_id FROM main.rows r "
+    "WHERE NOT EXISTS ("
+    "SELECT 1 FROM store.embeddings e WHERE e.segment_id = ? AND e.embedding_id = r.chunk_id)"
+)
+DIRECT_DELETE = (
+    "DELETE FROM main.rows WHERE chunk_id IN (SELECT chunk_id FROM temp.missing)"
+)
+PAGED_MISSING = (
+    "INSERT OR IGNORE INTO temp.missing (chunk_id) SELECT r.chunk_id FROM main.rows r "
+    "WHERE NOT EXISTS ("
+    "SELECT 1 FROM temp.source s WHERE s.chunk_id = r.chunk_id)"
+)
+PAGED_DELETE = (
+    "DELETE FROM main.rows WHERE chunk_id IN (SELECT chunk_id FROM temp.missing)"
+)
 # Chunks over the text limit are indexed, counted, and refused at query time
 # exactly where the request-scoped reference refuses them.
 OVERSIZED = "SELECT COUNT(*) FROM main.rows WHERE length(CAST(document AS BLOB)) > ?"
 PAGED_ROWS = "SELECT chunk_id, document FROM temp.source"
-PAGED_IDS = "SELECT chunk_id FROM temp.source"
 # The source is aliased: an unqualified column inside the subquery would
 # resolve to main.rows itself and report every modified document as unchanged.
 CHANGED = (
@@ -530,39 +562,140 @@ def _load_paged(index, fallback_rows, deadline):
         index._run("INSERT INTO temp.source VALUES (?, ?)", (chunk_id, document))
 
 
-def reconcile(index, catalog, fallback_rows, max_chunk_bytes, collection_id, deadline):
+def _attached_state(index, segment):
+    """Read the direct source revision and sequence shape in one snapshot.
+
+    ``max_seq_id`` is the collection watermark, while ``embeddings.seq_id``
+    is the sparse per-row change feed.  The latter is checked here rather than
+    in a separate catalog connection so a fast reconciliation can never mix a
+    watermark from one source snapshot with rows from another.
+
+    The returned ``supported`` flag is deliberately conservative.  A store
+    with an old/mixed sequence representation uses the existing full document
+    comparison instead of guessing which rows changed.
+    """
+    try:
+        count, row_max, non_integer = index.connection.execute(
+            "SELECT COUNT(*), MAX(CASE WHEN typeof(seq_id) = 'integer' THEN seq_id END), "
+            "COALESCE(SUM(CASE WHEN typeof(seq_id) = 'integer' THEN 0 ELSE 1 END), 0) "
+            "FROM store.embeddings WHERE segment_id = ?", (segment,),
+        ).fetchone()
+        watermark = index.connection.execute(
+            "SELECT seq_id, typeof(seq_id) FROM store.max_seq_id WHERE segment_id = ?", (segment,),
+        ).fetchone()
+    except sqlite3.Error as error:
+        raise _sql_error(error, "layout") from error
+
+    # Catalog.revision treats an absent/null watermark as zero.  Retain that
+    # convention for coherency checks, but do not call a non-empty source with
+    # a missing watermark incremental-safe.
+    if watermark is None or watermark[0] is None:
+        sequence = 0
+        watermark_integer = watermark is not None and watermark[1] == "integer"
+    else:
+        sequence = watermark[0]
+        watermark_integer = watermark[1] == "integer" and type(sequence) is int
+    supported = (
+        int(non_integer or 0) == 0
+        and (not count or watermark is not None)
+        and (not count or watermark_integer)
+        and (row_max is None or (watermark_integer and type(row_max) is int and row_max <= sequence))
+    )
+    return (int(count), sequence), supported
+
+
+def _stamp_in_transaction(index, revision, max_chunk_bytes):
+    """Stamp derived counters before the reconciliation transaction commits."""
+    values = {
+        "revision_count": revision[0],
+        "revision_seq": revision[1],
+        "oversized": index.connection.execute(OVERSIZED, (max_chunk_bytes,)).fetchone()[0],
+    }
+    values = {key: str(value) for key, value in values.items()}
+    index.connection.executemany(
+        "INSERT INTO meta VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        list(values.items()),
+    )
+    return values
+
+
+def reconcile(index, catalog, fallback_rows, max_chunk_bytes, collection_id, deadline, *,
+              expected_revision=None, direct_verified=False):
     """Bring an existing index to the catalog revision. The caller holds the store lock.
 
     Return ``0`` once applied, or the number of changed rows when they exceed
-    the in-place bound and the caller should rebuild instead.
+    the in-place bound and the caller should rebuild instead.  ``None`` means
+    that the attached source snapshot did not match ``expected_revision``;
+    callers must retry through the existing build/retry contract rather than
+    stamping a revision that was observed on another connection.
     """
     direct = catalog is not None
-    rows, ids = (DIRECT_ROWS, DIRECT_IDS) if direct else (PAGED_ROWS, PAGED_IDS)
+    rows = DIRECT_ROWS if direct else PAGED_ROWS
     index._run("CREATE TEMP TABLE IF NOT EXISTS pending (chunk_id TEXT PRIMARY KEY, document TEXT NOT NULL)")
+    index._run("CREATE TEMP TABLE IF NOT EXISTS missing (chunk_id TEXT PRIMARY KEY)")
     index._run("DELETE FROM temp.pending")
+    index._run("DELETE FROM temp.missing")
     if direct:
         _attach(index.connection, catalog.database)
     try:
         index.connection.execute("BEGIN IMMEDIATE")
         try:
             segment = None
+            source_revision = None
+            source_count = None
+            fast = False
             if direct:
                 segment = catalog.segment(collection_id)
+                source_revision, sequence_supported = _attached_state(index, segment)
+                if expected_revision is not None and source_revision != expected_revision:
+                    index.connection.execute("ROLLBACK")
+                    return None
+                source_count = source_revision[0]
+                previous_count, previous_sequence = index.revision
+                # direct_verified is the layout-scoped native confirmation
+                # written by _confirm.  A missing/mismatched marker gets the
+                # old full comparison even when the source happens to expose
+                # integer sequences.
+                fast = (
+                    direct_verified
+                    and _CHROMA_VERSION == "1.0.16"
+                    and sequence_supported
+                    and type(previous_sequence) is int
+                    and previous_sequence >= 0
+                    and source_revision[1] > previous_sequence
+                )
             else:
                 _load_paged(index, fallback_rows, deadline)
-            index._run("DELETE FROM rows WHERE chunk_id NOT IN (%s)" % ids, (segment,) if direct else ())
-            index._run(CHANGED.format(rows=rows), (segment,) if direct else ())
-            changed = index._run("SELECT COUNT(*) FROM temp.pending").fetchone()[0]
-            total = index._run("SELECT COUNT(*) FROM rows").fetchone()[0]
+                source_count = index._run("SELECT COUNT(*) FROM temp.source").fetchone()[0]
+
+            if direct and fast:
+                index._run(DIRECT_INCREMENTAL_PENDING, (segment, previous_sequence,))
+            else:
+                index._run(CHANGED.format(rows=rows), (segment,) if direct else ())
+
+            missing = DIRECT_MISSING if direct else PAGED_MISSING
+            missing_arguments = (segment,) if direct else ()
+            index._run(missing, missing_arguments)
+            deleted = index._run("SELECT COUNT(*) FROM temp.missing").fetchone()[0]
+            pending = index._run("SELECT COUNT(*) FROM temp.pending").fetchone()[0]
+            changed = deleted + pending
+            total = source_count
             if not _in_place(changed, total):
                 index.connection.execute("ROLLBACK")
                 return changed
-            # The WHERE clause is required before ON CONFLICT on an INSERT … SELECT.
+
+            # Count both sides before applying either destructive FTS trigger.
+            # This keeps a large change on the rebuild path without taking a
+            # long writer hold in the derived file.
+            index._run(DIRECT_DELETE if direct else PAGED_DELETE)
             index._run(
                 "INSERT INTO rows (chunk_id, document) SELECT chunk_id, document FROM temp.pending WHERE true "
                 "ON CONFLICT(chunk_id) DO UPDATE SET document = excluded.document"
             )
+            stamped = _stamp_in_transaction(index, source_revision, max_chunk_bytes) if direct else None
             index.connection.execute("COMMIT")
+            if stamped:
+                index.meta.update(stamped)
             return 0
         except BaseException:
             try:
@@ -703,21 +836,27 @@ def _current(directory, collection_id, revision, catalog, native, fallback_rows,
         # I/O failure fails again during the rebuild.
         discard(path)
         return None
-    usable, rebuilt = True, False
+    usable, coherent, rebuilt = True, True, False
     try:
         if not index.belongs_to(identity):
             usable = False
         else:
             if index.revision != revision:
-                rebuilt = bool(reconcile(
+                outcome = reconcile(
                     index, catalog if direct else None, fallback_rows, max_chunk_bytes, collection_id, deadline,
-                ))
-                if not rebuilt:
+                    expected_revision=revision if direct else None,
+                    direct_verified=direct and index.meta.get("direct_confirmed") == layout_key,
+                )
+                if outcome is None:
+                    coherent = False
+                else:
+                    rebuilt = bool(outcome)
+                if coherent and not rebuilt and index.revision != revision:
                     index.stamp({
                         "revision_count": revision[0], "revision_seq": revision[1],
                         "oversized": index.oversized_count(max_chunk_bytes),
                     })
-            if direct and index.meta.get("direct_confirmed") != layout_key:
+            if coherent and direct and index.meta.get("direct_confirmed") != layout_key:
                 if _confirm(index, catalog, collection_id, native):
                     index.stamp({"direct_confirmed": layout_key})
                 else:
@@ -728,7 +867,7 @@ def _current(directory, collection_id, revision, catalog, native, fallback_rows,
         index.close()
     if not usable:
         discard(path)
-    return None if not usable or rebuilt else Stamp(path, collection_id, revision)
+    return None if not usable or not coherent or rebuilt else Stamp(path, collection_id, revision)
 
 
 def _finish(staging, staged, view, native, fallback_rows, max_chunk_bytes, max_index_bytes, deadline,
@@ -744,10 +883,19 @@ def _finish(staging, staged, view, native, fallback_rows, max_chunk_bytes, max_i
                               max_index_bytes=max_index_bytes, deadline=deadline)
     try:
         current = view.revision(collection_id)
-        if current != revision and reconcile(
-            index, view if direct else None, fallback_rows, max_chunk_bytes, collection_id, deadline,
-        ):
-            return None
+        if current != revision:
+            outcome = reconcile(
+                index, view if direct else None, fallback_rows, max_chunk_bytes, collection_id, deadline,
+                expected_revision=current if direct else None,
+                direct_verified=False,
+            )
+            if outcome is None or outcome:
+                return None
+            # Direct reconciliation stamps the rows and source revision in the
+            # same index transaction.  Use that attached-snapshot revision for
+            # publication instead of the earlier catalog connection's value.
+            if direct:
+                current = index.revision
         values = identity_of(view, collection_id, tenant, database, store_path)
         values.update(
             revision_count=current[0], revision_seq=current[1], direct_confirmed="",
