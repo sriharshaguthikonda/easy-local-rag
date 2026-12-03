@@ -56,6 +56,10 @@ class RetrievalError(RuntimeError):
     """A complete retrieval could not be produced."""
 
 
+class _CandidateUnavailable(RetrievalError):
+    """A candidate disappeared while the native result was being hydrated."""
+
+
 class ChromaAccessError(RetrievalError):
     """A local store operation failed with a safe, actionable diagnostic."""
 
@@ -665,9 +669,18 @@ def _capture_once(selection, embedding_model, options, stamp):
                     return _RETRY
                 index = lexical.LexicalIndex.open(stamp.path)
                 try:
-                    rows = capture(collection, persistent=index, catalog=catalog, **options)
-                    indexed = dict(index.documents([row["chunk_id"] for row in rows]))
-                    mismatch = any(indexed.get(row["chunk_id"]) != row["document"] for row in rows)
+                    try:
+                        rows = capture(collection, persistent=index, catalog=catalog, **options)
+                        indexed = dict(index.documents([row["chunk_id"] for row in rows]))
+                        mismatch = any(indexed.get(row["chunk_id"]) != row["document"] for row in rows)
+                    except _CandidateUnavailable:
+                        # A native writer may delete a candidate after ranks
+                        # were computed.  Retry only when the existing closing
+                        # coherency check proves that race; other capture
+                        # errors remain deterministic.
+                        if not lexical.current(stamp, catalog):
+                            return _RETRY
+                        raise
                 finally:
                     index.close()
                 if mismatch:
@@ -888,7 +901,7 @@ def _filtered_vector_hits(collection, embedding, ids, deadline):
         batch = ids[offset:offset + 32]
         page = collection.get(ids=batch, include=["embeddings"])
         if len(page["ids"]) != len(batch) or set(page["ids"]) != set(batch):
-            raise RetrievalError("Chroma returned incomplete embeddings for filtered evidence.")
+            raise _CandidateUnavailable("Chroma returned incomplete embeddings for filtered evidence.")
         vectors = np.asarray(page["embeddings"], dtype=np.float64)
         if vectors.shape != (len(batch), len(query)) or not np.isfinite(vectors).all():
             raise RetrievalError("The stored Chroma vectors do not match the query dimension.")
@@ -1069,7 +1082,7 @@ def _hydrate(collection, vectors, lexical, include_embeddings, deadline):
                 values["ids"], values["documents"], values["metadatas"], embeddings, strict=True
             ):
                 if key in evidence or key not in group:
-                    raise RetrievalError("Chroma returned unexpected evidence IDs.")
+                    raise _CandidateUnavailable("Chroma returned unexpected evidence IDs.")
                 doc, meta = doc or "", meta or {}
                 remaining -= _evidence_bytes(key, doc, meta)
                 if vector is not None:
@@ -1085,7 +1098,7 @@ def _hydrate(collection, vectors, lexical, include_embeddings, deadline):
                 if key in lexical:
                     evidence[key]["bm25_score"] = lexical[key]
     if len(evidence) != len(requested):
-        raise RetrievalError("Chroma returned incomplete evidence for the captured candidate IDs.")
+        raise _CandidateUnavailable("Chroma returned incomplete evidence for the captured candidate IDs.")
     _check_time(deadline)
     return evidence
 

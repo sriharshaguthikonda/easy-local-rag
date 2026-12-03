@@ -465,6 +465,11 @@ class LexicalIndex:
         return int(self.meta["revision_count"])
 
     @property
+    def physical_count(self):
+        """Count materialized source rows without consulting FTS shadow tables."""
+        return self._run("SELECT COUNT(*) FROM main.rows").fetchone()[0]
+
+    @property
     def oversized(self):
         """Number of indexed chunks over the text limit."""
         return int(self.meta.get("oversized") or 0)
@@ -692,6 +697,13 @@ def reconcile(index, catalog, fallback_rows, max_chunk_bytes, collection_id, dea
                 "INSERT INTO rows (chunk_id, document) SELECT chunk_id, document FROM temp.pending WHERE true "
                 "ON CONFLICT(chunk_id) DO UPDATE SET document = excluded.document"
             )
+            # Do not publish a revision whose materialized rows do not match
+            # the attached source count.  Returning a positive change count
+            # reuses the existing rebuild path while the transaction is still
+            # uncommitted, so neither rows nor metadata can be partially seen.
+            if index.physical_count != source_count:
+                index.connection.execute("ROLLBACK")
+                return max(changed, 1)
             stamped = _stamp_in_transaction(index, source_revision, max_chunk_bytes) if direct else None
             index.connection.execute("COMMIT")
             if stamped:
@@ -841,7 +853,18 @@ def _current(directory, collection_id, revision, catalog, native, fallback_rows,
         if not index.belongs_to(identity):
             usable = False
         else:
-            if index.revision != revision:
+            try:
+                published_count = index.physical_count
+            except LexicalIndexError as error:
+                if error.reason != "corrupt":
+                    raise
+                published_count = None
+            if published_count != index.count:
+                # A published stamp is trustworthy only when its physical
+                # source rows agree with the stamped revision count.  Drop
+                # the derived file and let ensure() build a fresh one.
+                usable = False
+            elif index.revision != revision:
                 outcome = reconcile(
                     index, catalog if direct else None, fallback_rows, max_chunk_bytes, collection_id, deadline,
                     expected_revision=revision if direct else None,
@@ -856,7 +879,7 @@ def _current(directory, collection_id, revision, catalog, native, fallback_rows,
                         "revision_count": revision[0], "revision_seq": revision[1],
                         "oversized": index.oversized_count(max_chunk_bytes),
                     })
-            if coherent and direct and index.meta.get("direct_confirmed") != layout_key:
+            if coherent and usable and direct and index.meta.get("direct_confirmed") != layout_key:
                 if _confirm(index, catalog, collection_id, native):
                     index.stamp({"direct_confirmed": layout_key})
                 else:

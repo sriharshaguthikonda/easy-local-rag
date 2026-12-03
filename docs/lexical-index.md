@@ -18,7 +18,13 @@ cache. Cache
 removal is ordinary filesystem deletion. Deleted text can remain in cache
 pages until SQLite reuses them.
 
-Each hybrid search uses one fresh Chroma capture process.
+Each hybrid search uses one fresh Chroma capture process. On Chroma 1.0.16,
+retrieval refreshes changed documents by sequence and checks for deleted IDs.
+It uses a full document comparison when the sequence cannot be trusted.
+
+After an in-place Chroma database restore, remove its derived cache before
+restarting the application. A restore can preserve the collection revision
+and database file identity.
 
 ## Benchmark
 

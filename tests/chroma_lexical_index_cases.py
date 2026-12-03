@@ -297,6 +297,7 @@ def test_sparse_reconcile_hydrates_new_sequences_and_uses_ids_for_same_count_rep
     # If the old all-document source were selected, this deliberately invalid
     # statement would fail.  A confirmed direct index should use only rows
     # whose native sequence is newer than its persisted watermark.
+    original_direct_rows = lexical.DIRECT_ROWS
     monkeypatch.setattr(lexical, "DIRECT_ROWS", "SELECT this_is_not_a_source")
     _remote("""
 collection = client.get_collection(sys.argv[2], embedding_function=None)
@@ -326,7 +327,7 @@ collection.add(ids=["same-count-new"], documents=["same count token"], embedding
     with lexical.LexicalIndex.open(replaced.path) as index:
         ids = {row[0] for row in index.connection.execute("SELECT chunk_id FROM rows")}
     assert keys[1] not in ids and "same-count-new" in ids
-    monkeypatch.undo()
+    monkeypatch.setattr(lexical, "DIRECT_ROWS", original_direct_rows)
 
     # A metadata-only write advances the source watermark but leaves the
     # document unchanged.  Reconcile directly with a guard trigger so an
@@ -356,6 +357,104 @@ collection.update(ids=[sys.argv[3]], metadatas=[{"file_name": "metadata-only.txt
         ).fetchone()[0] == before_metadata_rowid
         index.connection.execute("DROP TRIGGER reject_document_update")
     assert _ensure_for(store).revision == revision
+
+
+def test_published_row_count_mismatch_rebuilds_before_trusting_the_stamp(store):
+    _add(store, 24)
+    stamp = _ensure_for(store)
+    with lexical.LexicalIndex.open(stamp.path, write=True, max_index_bytes=hybrid.MAX_INDEX_BYTES) as index:
+        victim = index.connection.execute("SELECT chunk_id FROM rows ORDER BY rowid LIMIT 1").fetchone()[0]
+        index.connection.execute("DELETE FROM rows WHERE chunk_id = ?", (victim,))
+        index.connection.commit()
+        assert index.physical_count == index.count - 1
+
+    rebuilt = _ensure_for(store)
+    with lexical.LexicalIndex.open(rebuilt.path) as index:
+        assert index.physical_count == index.count == store.count()
+        assert index.connection.execute(
+            "SELECT document FROM rows WHERE chunk_id = ?", (victim,)
+        ).fetchone() is not None
+
+
+def test_sparse_target_count_mismatch_rolls_back_before_stamping(store, monkeypatch):
+    _add(store, 30)
+    stamp = _ensure_for(store)
+    victim = _rows(30)[0][0]
+    _remote(
+        """
+collection = client.get_collection(sys.argv[2], embedding_function=None)
+collection.delete(ids=[sys.argv[3]])
+""",
+        path_of(store), store.name, victim,
+    )
+    monkeypatch.setattr(lexical, "DIRECT_DELETE", "DELETE FROM main.rows WHERE 0")
+    selection = _selection(store)
+    with hybrid._open_catalog(selection) as catalog, lexical.LexicalIndex.open(
+        stamp.path, write=True, max_index_bytes=hybrid.MAX_INDEX_BYTES,
+    ) as index:
+        previous = index.revision
+        revision = catalog.revision(str(store.id))
+        assert lexical.reconcile(
+            index, catalog, lambda: iter(()), hybrid.MAX_CHUNK_BYTES, str(store.id), None,
+            expected_revision=revision, direct_verified=True,
+        ) == 1
+        assert index.revision == previous
+        assert index.physical_count == previous[0]
+    rebuilt = _ensure_for(store)
+    with lexical.LexicalIndex.open(rebuilt.path) as index:
+        assert index.physical_count == index.count == store.count()
+        assert index.connection.execute(
+            "SELECT 1 FROM rows WHERE chunk_id = ?", (victim,)
+        ).fetchone() is None
+
+
+def test_capture_retries_candidate_loss_only_after_a_revision_change(store, monkeypatch):
+    _add(store, 20)
+    _ensure_for(store)
+    selection = _selection(store)
+    options = {"query": "tok1", **LEXICAL_ONLY}
+    transient = "Chroma returned incomplete evidence for the captured candidate IDs."
+    calls = []
+    real_capture = hybrid.capture
+
+    def changed_capture(collection, **kwargs):
+        calls.append(1)
+        if len(calls) == 1:
+            _add(store, 1, start=1000, tag="race")
+            raise hybrid._CandidateUnavailable(transient)
+        return real_capture(collection, **kwargs)
+
+    monkeypatch.setattr(hybrid, "capture", changed_capture)
+    assert hybrid._capture_selection(selection, DEFAULT_EMBEDDING_MODEL, options)
+    assert len(calls) == 2
+
+
+def test_capture_preserves_stable_candidate_errors_and_size_limits(store, monkeypatch):
+    _add(store, 20)
+    _ensure_for(store)
+    selection = _selection(store)
+    options = {"query": "tok1", **LEXICAL_ONLY}
+    calls = []
+
+    def stable_capture(_collection, **_kwargs):
+        calls.append(1)
+        raise hybrid._CandidateUnavailable("Chroma returned incomplete evidence for the captured candidate IDs.")
+
+    monkeypatch.setattr(hybrid, "capture", stable_capture)
+    with pytest.raises(hybrid.RetrievalError, match="incomplete evidence"):
+        hybrid._capture_selection(selection, DEFAULT_EMBEDDING_MODEL, options)
+    assert len(calls) == 1
+
+    calls.clear()
+
+    def size_limited_capture(_collection, **_kwargs):
+        calls.append(1)
+        raise hybrid.RetrievalError("The Chroma candidates exceed the evidence size limit.")
+
+    monkeypatch.setattr(hybrid, "capture", size_limited_capture)
+    with pytest.raises(hybrid.RetrievalError, match="evidence size limit"):
+        hybrid._capture_selection(selection, DEFAULT_EMBEDDING_MODEL, options)
+    assert len(calls) == 1
 
 
 def test_mixed_sequence_rows_fall_back_to_full_comparison(store, monkeypatch):
