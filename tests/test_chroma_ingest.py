@@ -58,11 +58,24 @@ def _create_labelled_store(path, collection="fixture"):
 
 
 def _lexical_parity(store, query):
-    from chroma_hybrid_retrieval import capture, search_store
+    from chroma_hybrid_retrieval import search_store
 
-    client = chromadb.PersistentClient(path=str(store), settings=Settings(anonymized_telemetry=False))
-    target = client.get_collection("fixture", embedding_function=None)
-    expected = capture(target, query, top_k=5, diversity=0)
+    # Match the #90 oracle's process isolation. An in-process native reader
+    # can hold stale Rust Chroma state after a separate writer has committed.
+    oracle = """
+import json, sys
+import chromadb
+from chromadb.config import Settings
+from chroma_hybrid_retrieval import capture
+client = chromadb.PersistentClient(path=sys.argv[1], settings=Settings(anonymized_telemetry=False))
+target = client.get_collection("fixture", embedding_function=None)
+print(json.dumps(capture(target, sys.argv[2], top_k=5, diversity=0)))
+"""
+    result = subprocess.run(
+        [sys.executable, "-c", oracle, str(store), query],
+        cwd=ROOT, capture_output=True, encoding="utf-8", check=True, timeout=90,
+    )
+    expected = json.loads(result.stdout)
     indexed = search_store(store, "fixture", query, top_k=5, diversity=0)
     assert indexed == expected
     return indexed
@@ -496,6 +509,62 @@ def test_ambiguous_moves_keep_independent_ownership(tmp_path):
     rows = _native_rows(store)
     assert len(set(rows["ids"])) == 3 and original_id in rows["ids"]
     assert _lexical_parity(store, "shared-ambiguous-fixture")
+
+
+def test_incomplete_previous_source_still_counts_toward_rename_ambiguity(tmp_path):
+    from chroma_ingest import _rename_pairs
+    from ingest_documents import scan_sources
+
+    (tmp_path / "new.txt").write_text("Synthetic identical source.", encoding="utf-8")
+    inventory = scan_sources(tmp_path)
+    source, = inventory.sources
+
+    def stored(path, count):
+        return [{"metadata": {
+            "elrag_path": path,
+            "elrag_sha256": source.raw_sha256,
+            "elrag_parser": source.parser_stamp,
+            "elrag_splitter": source.splitter_stamp,
+            "elrag_chunk_count": count,
+            "elrag_ordinal": 0,
+        }}]
+
+    complete = {"old": stored("old.txt", 1)}
+    ambiguous = {**complete, "incomplete": stored("incomplete.txt", 2)}
+    ids = {"new.txt": "new"}
+    assert _rename_pairs(inventory, [source], ids, complete, (), ()) == {"new": "old"}
+    assert _rename_pairs(inventory, [source], ids, ambiguous, (), ()) == {}
+
+
+def test_sync_repairs_a_missing_trailing_chunk(tmp_path):
+    from chroma_ingest import sync
+
+    root = tmp_path / "sources"
+    root.mkdir()
+    (root / "article.txt").write_text("Synthetic multichunk source. " * 120, encoding="utf-8")
+    store = tmp_path / "chroma"
+    _create_labelled_store(store)
+    embed = lambda _: [0.0, 1.0]
+    sync(root, store, "fixture", MODEL, embed=embed)
+    before = _native_rows(store)
+    assert len(before["ids"]) > 1
+    _, last_id = max(zip(
+        (row["elrag_ordinal"] for row in before["metadatas"]), before["ids"], strict=True,
+    ))
+    script = """
+import sys
+import chromadb
+from chromadb.config import Settings
+client = chromadb.PersistentClient(path=sys.argv[1], settings=Settings(anonymized_telemetry=False))
+client.get_collection("fixture", embedding_function=None).delete(ids=[sys.argv[2]])
+"""
+    subprocess.run(
+        [sys.executable, "-c", script, str(store), last_id], check=True, capture_output=True, timeout=90,
+    )
+    assert set(_native_rows(store)["ids"]) == set(before["ids"]) - {last_id}
+    assert sync(root, store, "fixture", MODEL, dry_run=True)["replaced"] == 1
+    assert sync(root, store, "fixture", MODEL, embed=embed)["replaced"] == 1
+    assert set(_native_rows(store)["ids"]) == set(before["ids"])
 
 
 def _fake_ollama(monkeypatch, tag, *, redirect=False):

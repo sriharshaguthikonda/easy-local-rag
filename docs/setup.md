@@ -336,6 +336,8 @@ and tables. Prepare OCR and protected PDFs separately. Each source is limited
 to 16 MiB of input, 2 MiB of normalized text, and 1,024 chunks. Use the same physical root on subsequent runs.
 Identical content at two paths retains two independent sources. A uniquely
 matching move can retain its vectors, and an unchanged file is skipped.
+If an owned source loses some chunks, a subsequent sync of the available
+source restores its deterministic chunk set.
 
 Missing sources are retained by default. With `--prune`, a complete scan can
 remove chunks this command owns for missing, in-scope sources. Changed

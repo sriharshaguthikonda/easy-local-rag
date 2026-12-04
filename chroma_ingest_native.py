@@ -55,6 +55,9 @@ def _valid_row(identifier, metadata, root_key, source_id=None):
         return False
     if any(type(metadata.get(key)) is not int or metadata[key] < 0 for key in _INT_KEYS):
         return False
+    count = metadata.get("elrag_chunk_count")
+    if type(count) is not int or not metadata["elrag_ordinal"] < count <= _MAX_CHUNKS:
+        return False
     if not _valid_number(metadata.get("modification_time")) or metadata["elrag_end"] <= metadata["elrag_offset"]:
         return False
     version = _hash_json(["elrag-version-1", metadata["elrag_source"], metadata["elrag_sha256"],
@@ -182,6 +185,11 @@ def _operation(payload, selection):
     final.update(new_metadata)
     paths = {metadata["elrag_path"] for metadata in final.values()}
     if len(paths) > 1 or len(final) > _MAX_CHUNKS or not (new_metadata or deletes):
+        raise IngestError("invalid_recovery_payload")
+    if final and (
+        any(metadata["elrag_chunk_count"] != len(final) for metadata in final.values())
+        or {metadata["elrag_ordinal"] for metadata in final.values()} != set(range(len(final)))
+    ):
         raise IngestError("invalid_recovery_payload")
     return expected, final, next(iter(paths), None)
 

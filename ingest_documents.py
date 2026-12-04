@@ -845,7 +845,11 @@ def _chunk_sections(
             ordinal += 1
             if len(chunks) > MAX_CHUNKS:
                 raise IngestError("too_many_chunks")
-    return tuple(chunks)
+    count = len(chunks)
+    return tuple(
+        Chunk(chunk.id, chunk.text, {**chunk.metadata, "elrag_chunk_count": count})
+        for chunk in chunks
+    )
 
 
 def _validate_source_path(source: SourceFile) -> None:

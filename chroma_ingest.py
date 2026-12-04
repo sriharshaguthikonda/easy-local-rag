@@ -152,6 +152,29 @@ def _group_pipeline(rows: Sequence[Mapping[str, Any]]) -> tuple[str | None, str 
     )
 
 
+def _complete_group(rows: Sequence[Mapping[str, Any]]) -> bool:
+    """Require a complete, contiguous chunk set before no-op or rename use."""
+
+    if not rows:
+        return False
+    counts: set[int] = set()
+    ordinals: list[int] = []
+    for row in rows:
+        if not isinstance(row, Mapping) or not isinstance(row.get("metadata"), Mapping):
+            return False
+        metadata = row["metadata"]
+        count = metadata.get("elrag_chunk_count")
+        ordinal = metadata.get("elrag_ordinal")
+        if type(count) is not int or count <= 0 or type(ordinal) is not int or ordinal < 0:
+            return False
+        counts.add(count)
+        ordinals.append(ordinal)
+    if len(counts) != 1:
+        return False
+    count = next(iter(counts))
+    return count == len(rows) and sorted(ordinals) == list(range(count))
+
+
 def _grouped(rows: Sequence[Mapping[str, Any]], root_key: str):
     groups: dict[str, list[dict[str, Any]]] = defaultdict(list)
     for row in rows:
@@ -487,7 +510,7 @@ def _rename_pairs(inventory: Any, sources: Sequence[Any], ids: Mapping[str, str]
     pairs: dict[str, str] = {}
     for key, new_ids in new_by_key.items():
         old_ids = old_by_key.get(key, [])
-        if len(new_ids) == 1 and len(old_ids) == 1:
+        if len(new_ids) == 1 and len(old_ids) == 1 and _complete_group(groups[old_ids[0]]):
             pairs[new_ids[0]] = old_ids[0]
     return pairs
 
@@ -589,7 +612,9 @@ def _plan_source(
             "existing": existing,
             "records": None,
         }
-    if _group_matches(source, source_id, existing, str(inventory.root_key)):
+    if existing and _complete_group(existing) and _group_matches(
+        source, source_id, existing, str(inventory.root_key)
+    ):
         return {
             "kind": "unchanged" if _exact_group_path(source, existing) else "metadata_rename",
             "source_id": source_id,
