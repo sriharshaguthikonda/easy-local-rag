@@ -10,6 +10,24 @@
 **Historical proposal:** [Qwen3 embedding migration](../proposals/qwen3-embedding-migration.md)
 is superseded historical context, not implementation authority.
 
+## Maintained Chroma slice
+
+The owner's 2026-12-04 direction authorizes a maintained Chroma implementation
+after #7, #10, #11, #12, #13, #16 and #90. The [maintained implementation
+packet](../superpowers/plans/2026-12-04-issue-020-chroma-ingestion-implementation.md) records the current caller audit, architecture, tests and
+rollback. Its scope is deterministic offline parsing and chunk identity,
+explicit source reconciliation, durable interruption recovery and native
+Chroma writes under the existing writer and embedding contracts.
+
+The maintained acceptance gate requires synthetic Windows and Ubuntu coverage
+for repeat identity, source provenance, no-op, updates, precise pruning,
+rename and copy handling, partial parsing, owned-row protection, and replay
+after interrupted publication. The independent verifier compares maintained
+lexical retrieval with the request-scoped oracle after every supported
+mutation type and confirms unchanged sync preserves the collection revision.
+The maintained slice gets its own receipt and closeout; the migration gate
+below still governs closure of the original #20A/#20B work.
+
 ## Dependencies
 
 Requires #19B's export contract. **#20A is database-neutral and must complete before `.memory` #4.** `.memory` #4 then establishes the evidence/source store and import contract. **#20B begins only after the immutable `.memory` #4 handoff gate below passes.** `.memory` #5 follows #20B; then #21A, #22A, #23, #21B, #22B, #24 specification, #27, #25, GUI/no-GUI handoff, #26C, and #26D follow in order.
