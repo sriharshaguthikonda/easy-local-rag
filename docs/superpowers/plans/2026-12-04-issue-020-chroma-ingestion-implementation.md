@@ -4,7 +4,7 @@
 
 ## Scope and sequencing
 
-Implement on `GUI-BM25-hyb-kkro-tkn-lmt-synms-mon-chngs-streamlit-chromadb-docs` at base `93199e470408c9c3223af1f71229c60fef44d155`. The owner authorized a maintained-Chroma slice on 2026-12-04 after #7, #10, #11, #12, #13, #16 and #90. This continues the installed app and the current retrieval and embedding contracts. The PostgreSQL #20A/#20B handoff, production enrollment, #2 and unrelated cleanup retain their gates. Merge this reviewed packet to main and merge a separate activation PR before product changes.
+Implement on `GUI-BM25-hyb-kkro-tkn-lmt-synms-mon-chngs-streamlit-chromadb-docs` at base `93199e470408c9c3223af1f71229c60fef44d155`. The owner authorized a maintained-Chroma slice on 2026-12-04 after #7, #10, #11, #12, #13, #16 and #90. This continues the installed app and the current retrieval and embedding contracts. This is a separate maintained-Chroma exception. #19A/#19B and PostgreSQL #20A/#20B retain their ordering and tombstone gates, as do production enrollment, #2 and unrelated cleanup. Here only the new tool's positively owned, superseded chunks or explicitly pruned missing-source chunks can be physically deleted. Merge this reviewed packet to main and merge a separate activation PR before product changes.
 
 ## Current maintained callers
 
@@ -31,6 +31,18 @@ Keep parsing and splitting independent of storage and embedding. Put the source 
 - Deny proxy inheritance and redirects in the explicit loopback Ollama adapter. Use the maintained `ollama.Client.embeddings(model=..., prompt=...)` endpoint for the same vector semantics as existing queries. Check the selected tag is locally installed before sending any source text. Validate all vectors for count, shape and finite values before publishing a recovery record. Embedding failures leave the corresponding source unchanged.
 - Bound native operations to 128 chunks per call or the native client limit, whichever is smaller. Never pass source content or embeddings in process arguments, diagnostics or repository artifacts. The local recovery record is sensitive data while it exists. Treat the state directory as private and keep it distinct from the rebuildable lexical cache.
 
+The command prints one JSON object per invocation to stdout. Scan emits
+`files`, `chunks` and `errors` counts. Sync emits count keys `unchanged`,
+`added`, `replaced`, `renamed`, `pruned`, `retained` and `errors`. Dry run
+emits planned counts without contacting the embedder or mutating Chroma.
+Recover emits a `recovered` boolean. A failed command also emits a static
+`error` code, exits 1, and omits source contents, absolute paths and raw
+provider errors from diagnostics. Argument errors exit 2. Pending recovery
+blocks normal sync and maintained readers with `recovery_pending`. The
+absolute `file_name` stays in local Chroma and is subject to the existing
+retrieval/provider policy. The new CLI sends only extracted text to the
+verified local embedding transport.
+
 ### Source contract
 
 - Use an explicit root, optional repeatable include and exclude globs, and an explicit store, collection and model for writes. Discover regular UTF-8 text and Markdown, HTML, text PDF and DOCX in sorted root-relative order. Do not follow symlinks, junctions or special files. Do not process paths resolving beyond the root. An unreadable root or incomplete traversal prevents pruning.
@@ -52,10 +64,53 @@ locator for the existing client field and store the component's relative
 locator in namespaced metadata. In aggregate diagnostics report only counts
 and static error codes.
 
+The exact Chroma metadata schema for owned rows is:
+
+| Field | Type and meaning |
+| --- | --- |
+| `elrag_ingest_v` | Integer 1. |
+| `elrag_root`, `elrag_source`, `elrag_version`, `elrag_sha256`, `elrag_chunk_sha256` | Lowercase hexadecimal SHA-256 for the root key, source ID, source version, raw bytes and normalized chunk text. |
+| `elrag_path`, `elrag_parser`, `elrag_splitter`, `elrag_locator` | POSIX-style relative path, parser stamp, splitter stamp and source location string. |
+| `elrag_ordinal`, `elrag_offset`, `elrag_end` | Zero-based chunk ordinal and half-open Python Unicode character offsets within the normalized locator. |
+| `file_name` / `modification_time` | Absolute local path as a string for desktop file opening and a finite mtime in seconds. A touch with identical bytes and same path/pipeline leaves both the stored mtime and the collection revision unchanged. |
+
+UTF-8 JSON arrays with `ensure_ascii=False` and compact separators feed the
+hash in the exact order below. Root path uses a strict physical resolution
+with platform normcase. Relative paths preserve exact Unicode and use
+platform normcase only for identity and comparisons. Distinct POSIX Unicode
+names remain distinct. Reject ambiguous normalized keys and paths without a
+valid UTF-8 representation.
+
+- Root: `["elrag-root-1", canonical_root, st_dev, st_ino]`.
+- Source: `["elrag-source-1", root_key, normalized_relpath, salt]`.
+  Start salt at 0. Increment only for collisions with already owned source IDs,
+  including reuse of a renamed source's old location.
+- Source version: `["elrag-version-1", source_id, raw_sha256, parser_stamp]`.
+- Chunk ID: `["elrag-chunk-1", source_version, splitter_stamp, locator, ordinal, offset, end, chunk_sha256]`.
+- Normalize parsed text using CRLF/CR to LF with no Unicode composition.
+  Preserve order. PDF locators are `page:N`, DOCX locators `block:N`, HTML
+  locators `section:N` (one-based document order), and text `text:1`. HTML
+  section labels and DOCX body block types may be additional local string
+  metadata; they do not change offset units. The parser stamp is
+  `format:adapter-1:package-version` (builtin text uses version 1). The
+  splitter stamp is `semantic-text-splitter:0.27.0:1200:100:trim-false`.
+
+The supported extensions are `.txt`, `.md`, `.markdown`, `.htm`, `.html`,
+`.xhtml`, `.shtml`, `.dhtml`, `.pdf` and `.docx`. Exclude globs take
+precedence over include globs. An absent previously owned path is eligible
+for pruning only if it would match the same current scope, the root
+identity still matches, and the current traversal completed without errors.
+An existing path with an invalid or empty parse, denied read, unstable
+fingerprint, non-regular replacement or filtered name never authorizes
+pruning. An empty root needs the same successful inventory and explicit flag.
+Verify a changed source's fingerprint again after embedding and immediately
+before submission. A mismatch returns `source_changed` without journaling or
+mutating that source. Recheck disappearance before submitting deletes.
+
 ### Reconciliation and recovery
 
 - Inspect owned records using exact scope and verify ownership again at mutation time. Refuse ID collisions and collection or store identity changes before writing. Replace one source at a time by upserting prepared deterministic IDs, then deleting only verified superseded IDs. Default to retaining missing sources, with explicit pruning only after a complete scan and only for the current root's owned, in-scope IDs. Check that each candidate remains absent just before preparing its delete. Excluded paths cannot become deletion candidates. A preview reports planned counts without changing source, Chroma or lexical state.
-- Use a private SQLite recovery file per canonical store in the established application-state directory. SQLite is used only for the pending record. Chroma owns all live source metadata. Commit the exact target identity, expected preconditions, IDs, documents, metadata, vectors and delete IDs before the first native write. Use a rollback journal with `synchronous=EXTRA` and `secure_delete=ON`; a malformed state file fails closed. Keep at most one incomplete source per store. Recover without source files or the provider, and clear the row only after verifying the expected final native state. Treat ordinary filesystem deletion and SQLite secure deletion as local retention controls without promising secure erasure.
+- Use a private SQLite recovery file per canonical store in the established application-state directory. SQLite is used only for the pending record. Chroma owns all live source metadata. Use SQLite user_version 1 and one keyed row in pending(id INTEGER PRIMARY KEY, payload TEXT NOT NULL, sha256 TEXT NOT NULL), with id=1. Bound the UTF-8 payload to 128 MiB, hash it and check integrity on replay. Recovery is idempotent and does not depend on a persisted per-batch cursor. Commit the exact target identity, expected preconditions, IDs, documents, metadata, vectors and delete IDs before the first native write. Use a rollback journal with `synchronous=EXTRA` and `secure_delete=ON`; a malformed state file fails closed. Keep at most one incomplete source per store. Recover without source files or the provider, and clear the row only after a native read confirms every planned ID, its source/version and exact metadata, replacement document hash and vector dimension, and the absence of every deleted ID. For renamed records check IDs and metadata with vectors left intact. Treat ordinary filesystem deletion and SQLite secure deletion as local retention controls without promising secure erasure.
 - The shared store lock checks for incomplete ingestion after acquiring the lock. Put lexical scope and its fallback marker behind the fence. Move derived directory/manifest setup into the first existing `lexical.ensure` lock hold. Keep FTS population outside that lock and retain the revision recheck before publication. The explicit recovery path can bypass that check under the same lock. Readers and other maintained writers must fail cleanly while a journal is pending. Never hold the lock during filesystem traversal, parsing or embedding. Native inventory, apply and recover reuse the subprocess protocol in `chroma_hybrid_retrieval._run_operation` and get a fresh client under the store lock. Apply compares the source's exact preflight ownership and version to current native records, verifies all proposed IDs are absent or owned as expected, and checks the collection UUID, underlying database identity, model label and vector dimensions. Replay accepts the expected pre-write or already-applied state only. A conflicting record blocks recovery without touching foreign rows. Journal deletion is separate from deleting the derived index.
 - Publication gives atomic visibility to cooperating same-account maintained readers. External Chroma programs and differing application-state roots do not share that boundary. The unreferenced `GUI_workers.ChromaDBSearchWorker` has no maintained caller. Keep its injected-object test path and reject persistent handles before its direct query to avoid a bypass. Upsert, rename, supersession and prune must be observable by the next maintained search through the existing #90 revision mechanism. Mere preparation and unchanged runs do not invalidate the index. Keep the existing cache schema, retrieval limits, ranking and fallbacks.
 
@@ -77,8 +132,8 @@ boundary.
 
 1. Commit failing regressions for source identity and offline parsing, lifecycle and actual CLI, interrupted replay and reader fencing. Record the initial failure and exact command. Use only synthetic fixture bytes, embeddings, private state and Chroma stores.
 2. Implement the offline source scan and bounded adapters with recorded parser versions. Add only parser dependencies to the existing locked ingest profile. Implement the guarded native reconciliation and document the supported command, ownership, failure/recovery and rollback procedure.
-3. Run `uv run --no-sync python -m pytest tests/test_chroma_ingest.py tests/test_ingest_documents.py -q`. Cover unchanged hashes, offline no database writes, Unicode and malformed inputs, PDF pages, duplicate same-hash sources, ambiguous and unique renames, path reuse, source/parser/chunker identity changes, incomplete scan, embedding/parse failure, ownership checks, interruption before and between native calls, journal replay, competing writers, foreign-ID collisions, disk or journal failure, process termination between native calls, recovery after source removal, and changed/recreated collection refusal.
-4. Under `tests/egress_guard` run `uv run --no-sync python -m pytest tests -q`. Compare indexed and request-scoped ranking after insert, rename, update and prune. Compare store revision and cache reuse on the no-op path. Verify mixed owned/unowned records and #7/#11 entrypoint and concurrency behavior. Run `uv pip check`, compile edited modules and run the #90 synthetic benchmark at 25,601 rows. Include a bounded ingestion timing sample.
+3. Run `uv run --no-sync python -m pytest tests/test_chroma_ingest.py tests/test_ingest_documents.py -q`. Cover unchanged hashes, offline no database writes, Unicode and malformed inputs, HTML sections, PDF pages, DOCX body, same-hash copies with the original present, ambiguous and unique renames, path reuse, source/parser/chunker identity changes, incomplete scan, embedding/parse failure, ownership checks, interruption before and between native calls, journal replay, competing writers, foreign-ID collisions, disk or journal failure, process termination between native calls, recovery after source removal, and changed/recreated collection refusal.
+4. Under `tests/egress_guard` run `uv run --no-sync python -m pytest tests -q`. Compare indexed and request-scoped ranking after insert, rename, update and prune. Compare store revision and cache reuse on the no-op path. Verify lexical/oracle parity after copy and ambiguous changes and unchanged parity on failed parse. Test input/embedding failures, excluded and inaccessible paths, and complete empty roots under prune. Verify literal loopback, proxy and redirect denial, unavailable local tags, protected state permissions and sanitized failures. Verify mixed owned/unowned records and #7/#11 entrypoint and concurrency behavior. Run `uv pip check`, compile edited modules and run the #90 synthetic benchmark at 25,601 rows. Include a bounded ingestion timing sample.
 5. Independently review and verify the exact implementation head, including the locked Windows and Ubuntu setup jobs. Record the maintained implementation merge, tested head, failure/replay receipt, performance and residual limits in this packet and the canonical ledger. Keep the original migration work open if its immutable handoffs remain pending.
 
 ## Rollback
