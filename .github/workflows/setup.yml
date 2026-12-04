@@ -58,7 +58,7 @@ jobs:
             base = 'import groq_lama_chromadb_RAG_ETTS, streamlit_groq_lama_chromadb_RAG_ETTS; assert all(find_spec(p) is None for p in ("streamlit", "PyQt5", "watchdog"))'
             streamlit = 'import streamlit_app, pandas, plotly.express, wordcloud'
             desktop = 'from PyQt5.QtWidgets import QApplication; import rag_gui; app = QApplication([])'
-            ingest = 'import Text_embeddings_to_chromadb_python, monitor_file_changes_update_chromaDB, Semantic_chunking, Vault_json_creation_from_HTMLs'
+            ingest = 'import chroma_ingest, ingest_documents, pypdf, docx, Text_embeddings_to_chromadb_python, monitor_file_changes_update_chromaDB, Semantic_chunking, Vault_json_creation_from_HTMLs'
           }
           foreach ($profile in $profiles.Keys) {
             $env:UV_PROJECT_ENVIRONMENT = Join-Path $env:RUNNER_TEMP "easy-rag-$profile"

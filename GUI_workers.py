@@ -247,6 +247,19 @@ class ChromaDBSearchWorker(QThread):
 
     def run(self):
         try:
+            # A persistent native handle is deliberately unsupported here.
+            # The maintained retrieval path accepts coordinates, reopens the
+            # store in a child process, and takes the shared recovery-aware
+            # lock.  Keep the injected/nonpersistent test-double path below;
+            # it has no on-disk store or journal to fence.
+            from chroma_hybrid_retrieval import persistent_selection
+
+            if persistent_selection(self.collection) is not None:
+                raise RuntimeError(
+                    "Persistent Chroma handles are unsupported by ChromaDBSearchWorker; "
+                    "use the maintained search path."
+                )
+
             if not validate_embedding_compatibility(self.collection, self.embedding_model):
                 self.results_ready.emit([])
                 return

@@ -42,6 +42,7 @@ WHERE_UNPAGED_ROWS = 50_000
 NO_CATALOG = "no-catalog"
 NO_DIRECT_READ = "no-direct-read"
 _RETRY = object()
+_INGEST_OPERATIONS = frozenset({"ingest_inventory", "ingest_apply", "ingest_recover"})
 
 # Chroma 1.5.9 embeds these SQL files only in its Rust bindings. The digests
 # are from the matching release sources, verified against its native catalog.
@@ -76,6 +77,7 @@ class ChromaAccessError(RetrievalError):
         "unavailable_store": "Chroma could not access the selected store. Check the local Chroma installation and store settings, then retry.",
         "permission": "Chroma cannot access the selected store. Check directory and database permissions, then retry.",
         "busy": "Timed out accessing the Chroma store. Let the other operation finish, then retry.",
+        "recovery_pending": "A Chroma ingestion recovery is pending. Run `python chroma_ingest.py recover --store PATH`, then retry.",
         "changed": "The selected Chroma store or collection changed. Reconnect to the intended collection and retry.",
     }
 
@@ -121,8 +123,22 @@ def state_root():
     )
 
 
+def _check_recovery_pending(path):
+    """Fail closed when an ingestion recovery record fences this store."""
+    from chroma_ingest_state import StateError, is_pending
+
+    try:
+        pending = is_pending(path, state_root())
+    except StateError as error:
+        # An unreadable or malformed recovery record is just as unsafe as a
+        # valid record.  Do not let a broken fence become an access bypass.
+        raise ChromaAccessError("recovery_pending") from error
+    if pending:
+        raise ChromaAccessError("recovery_pending")
+
+
 @contextmanager
-def store_lock(path):
+def _store_lock(path, *, fenced=True):
     """Serialize native readers and managed writers for the same store."""
     lock_dir = state_root() / "easy-local-rag" / "chroma-locks"
     lock_dir.mkdir(parents=True, exist_ok=True)
@@ -151,6 +167,22 @@ def store_lock(path):
                 if time.monotonic() >= deadline:
                     raise ChromaAccessError("busy") from error
                 time.sleep(0.05)
+        if fenced:
+            _check_recovery_pending(path)
+        yield
+
+
+@contextmanager
+def store_lock(path):
+    """Serialize native access and fence normal callers on pending recovery."""
+    with _store_lock(path):
+        yield
+
+
+@contextmanager
+def _recovery_store_lock(path):
+    """Private lock for the explicit ingestion recovery/apply child only."""
+    with _store_lock(path, fenced=False):
         yield
 
 
@@ -598,11 +630,19 @@ def _lexical_scope(selection):
     return directory, json.dumps([_layout_key(), list(identity)])
 
 
-def _lexical_error(error, selection=None):
+def _lexical_error(error, selection=None, *, lock_held=False):
     """Return the retrieval error for an index failure, or None when the catalog cannot serve the store."""
     if error.reason == "layout":
-        directory, scope = _lexical_scope(selection)
-        lexical.reject(directory, NO_CATALOG, scope)
+        if lock_held:
+            directory, scope = _lexical_scope(selection)
+            lexical.reject(directory, NO_CATALOG, scope)
+        else:
+            # ``ensure`` normally reports this after releasing its lock.  Do
+            # not write the marker in an unfenced window: a pending ingestion
+            # record must fence cache setup and invalidation alike.
+            with store_lock(selection["path"]):
+                directory, scope = _lexical_scope(selection)
+                lexical.reject(directory, NO_CATALOG, scope)
         return None
     messages = {
         "oversized": "A Chroma chunk exceeds the lexical text limit.",
@@ -622,9 +662,12 @@ def _lexical_error(error, selection=None):
 
 def _ensure_lexical(selection):
     """Return a verified index stamp for the selection, or None when the catalog cannot serve it."""
-    directory, scope = _lexical_scope(selection)
-    if lexical.marker(directory, NO_CATALOG, scope):
-        return None
+    # Scope derivation reads the native catalog and marker() may remove a
+    # stale marker.  Both must happen after the shared pending-recovery fence.
+    with store_lock(selection["path"]):
+        directory, scope = _lexical_scope(selection)
+        if lexical.marker(directory, NO_CATALOG, scope):
+            return None
     from chromadb.config import DEFAULT_DATABASE, DEFAULT_TENANT
 
     deadline = time.monotonic() + lexical.BUILD_SECONDS
@@ -706,7 +749,7 @@ def _capture_once(selection, embedding_model, options, stamp):
             if error.reason == "corrupt":
                 lexical.discard(stamp.path)
                 return _RETRY
-            problem = _lexical_error(error, selection)
+            problem = _lexical_error(error, selection, lock_held=True)
             raise (problem or RetrievalError("The Chroma lexical index could not be created or read.")) from error
 
 
@@ -733,6 +776,11 @@ def _run_operation(operation, selection, **arguments):
         code = response.get("access_code")
         if isinstance(code, str) and code in ChromaAccessError.MESSAGES:
             raise ChromaAccessError(code)
+        ingest_code = response.get("ingest_code")
+        if operation in _INGEST_OPERATIONS and isinstance(ingest_code, str):
+            from ingest_documents import IngestError
+
+            raise IngestError(ingest_code)
         message = response.get("error")
         if isinstance(message, str):
             error_type = EmbeddingContractError if response.get("contract") else RetrievalError
@@ -1290,11 +1338,34 @@ def _main():
         "list": _list_collections, "open_writer": _initialize_writer,
     }
     try:
-        if operation in {"describe", "validate", "ready", "count", "get"}:
+        if operation in _INGEST_OPERATIONS:
+            # Keep ingestion's native protocol in its own module.  Import it
+            # only in the child branch: the long-lived retrieval process must
+            # not import the writer or create a circular import during normal
+            # reads. The native child uses the named module's error classes.
+            from chroma_hybrid_retrieval import (
+                ChromaAccessError as IngestChromaAccessError,
+                RetrievalError as IngestRetrievalError,
+            )
+            from chroma_ingest_native import native_operation
+            from ingest_documents import IngestError
+
+            try:
+                result = native_operation(operation, selection, **request)
+            except IngestError as error:
+                response = {"ingest_code": error.code}
+            except IngestChromaAccessError as error:
+                response = {"access_code": error.code}
+            except IngestRetrievalError as error:
+                response = {"error": str(error), "contract": False}
+            else:
+                response = {"result": result}
+        elif operation in {"describe", "validate", "ready", "count", "get"}:
             result = _read_collection(selection, operation, **request)
+            response = {"result": result}
         else:
             result = operations[operation](selection, **request)
-        response = {"result": result}
+            response = {"result": result}
     except ChromaAccessError as error:
         response = {"access_code": error.code}
     except (RetrievalError, EmbeddingContractError) as error:

@@ -6,7 +6,8 @@ benchmark commands for synthetic data and disposable Chroma copies, see
 
 `easy-local-rag` is a local Chroma retrieval application. The maintained setup
 supports two guarded offline-search terminals, a PyQt desktop client, a
-Streamlit client, CSV ingestion, an explicit HTML watcher, and a standalone
+Streamlit client, deterministic document sync, CSV ingestion, an explicit
+HTML watcher, and a standalone
 HTML-to-vault writer. A fresh install does not download a model, dataset, or
 credential and does not enroll a production provider.
 
@@ -42,6 +43,8 @@ an explicit Chroma directory/collection selection; Streamlit starts on
   **Search Only** for provider-free retrieval.
 - `streamlit_app.py` — Streamlit client; starts in **Offline search**. Choose a
   configured provider explicitly to use its catalogue or generate answers.
+- `chroma_ingest.py` scans and reconciles a document folder with an existing
+  collection. See [document sync](docs/setup.md#deterministic-document-sync).
 - `Text_embeddings_to_chromadb_python.py CSV` — provenance-checked CSV writer.
 - `monitor_file_changes_update_chromaDB.py` — explicit existing-folder HTML
   watcher; set `EASY_RAG_MONITOR_DIR` first.
