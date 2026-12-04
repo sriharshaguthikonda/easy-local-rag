@@ -2,7 +2,7 @@
 
 [Roadmap ledger](README.md)
 
-**Status:** OPEN — maintained Chroma hybrid search exceeds its capture bound on a real 212,592-chunk collection; the reviewed packet merged through [PR #93](https://github.com/sriharshaguthikonda/easy-local-rag/pull/93) and a separate activation must merge before product edits.
+**Status:** CLOSED — independently verified through [PR #98](https://github.com/sriharshaguthikonda/easy-local-rag/pull/98).
 **GitHub:** https://github.com/sriharshaguthikonda/easy-local-rag/issues/90
 **Labels / priority:** `priority:P0`, `type:perf`, `type:bug`
 **Dependencies:** Follow-up to the closed [#10](ISSUE-010-full-corpus-bm25.md) exception. The implementation base is the maintained tip `2a8749e28f8147be8e0f6266a473b79bd05f64ed` after the #16 merge. The [owner's request of 2026-11-30](https://github.com/sriharshaguthikonda/easy-local-rag/issues/90#issuecomment-7276335403) sequences it ahead of #16 while #2 remains open; #16 closed
@@ -58,3 +58,23 @@ All other performance, correctness, privacy and recovery criteria from the issue
 - **Maintained-path closure:** criteria P1–P6, Q1–Q4 and R1–R4 in the GitHub issue hold with recorded evidence on synthetic collections of 25,601, 100,000 and 250,000 rows and read-only timings on the real store. The exact implementation head passes independent verification, and the request-scoped oracle agrees with the indexed path across every mutation kind.
 - **Rollback constraint:** revert the #90 merge. The request-scoped implementation stays in the module, no Chroma content or evidence ID is rewritten, and deleting the derived index directory is always safe.
 - **Commit:** `fix(#90): persist the maintained Chroma lexical index`.
+
+## Verification receipt
+
+[PR #98](https://github.com/sriharshaguthikonda/easy-local-rag/pull/98) merged into the maintained Chroma branch at `93199e470408c9c3223af1f71229c60fef44d155` from verified head `f03a95f4fbf0e03f02c612afd7ffddefa5590afa`. The [closure comment](https://github.com/sriharshaguthikonda/easy-local-rag/issues/90#issuecomment-7407749427) records the completed GitHub issue. [PR #97](https://github.com/sriharshaguthikonda/easy-local-rag/pull/97) records the warm acceptance adjustment.
+
+| Measurement on a disposable copy of 212,592 rows | Elapsed | Sampled lock upper bound |
+| --- | ---: | ---: |
+| Cold hybrid | 28.908 s | 8.829 s |
+| Warm hybrid, 20 runs, p95 / max | 4.741 / 4.744 s | 2.125 s |
+| Warm lexical, 20 runs, p95 / max | 6.022 / 6.224 s | 3.391 s |
+| First query after adding 2,125 synthetic rows | 10.066 s | 7.515 s |
+| Following three queries, max | 5.003 s | 2.203 s |
+
+The qualifying hybrid and lexical measurements came from separate 20-query cohorts. PR #98 includes all three runs, including warm limit misses coincident with workstation memory pressure. Sampled intervals can combine adjacent lock holds. All runs returned five results with stable rankings, ranked the ingestion canary first and restored the source row count after removing the synthetic batch.
+
+The 25,601-, 100,000- and 250,000-row synthetic checks passed. Build throughput was at least 34,187 rows/s. The largest index was 26.58 MiB, traced Python query allocations peaked below 6 MiB, and the SQLite query cache was 4 MiB. Warm means at 250,000 rows were 3.204 s hybrid and 3.070 s lexical versus 3.476 s and 3.202 s at 25,601. Four fresh capture profiles took 3.83–4.69 s including 2.1–4.1 ms for the indexed document lookups and comparisons.
+
+The request-scoped oracle verified exact results across mutation and filter cases. Separate native writes were visible on the next query. Tests covered store write protection, privacy-safe diagnostics, corrupt-index rebuilds, atomic publication, pruning and unchanged size and time budgets. The maintained branch documents clearing the derived cache after a raw in-place database restore.
+
+The initial regression was captured at `27c3dc7`. The exact merged source passed network-denied [Windows and Ubuntu CI](https://github.com/sriharshaguthikonda/easy-local-rag/actions/runs/47182589704) with 705 passes on Windows and 703 passes plus two skips on Ubuntu.

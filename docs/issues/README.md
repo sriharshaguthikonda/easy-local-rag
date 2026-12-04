@@ -51,6 +51,7 @@ maintained Chroma exception while #2 remains open. The owner asked to
 sequence it ahead of #16; #16 closed through PR #94 before this activation.
 It keeps the #11 contract, the #7 reader guards, the per-store lock and every
 migration gate, and it follows the same packet and separate activation merges.
+#90 closed after independent verification of the maintained implementation.
 
 ## JIT packet policy
 
@@ -88,8 +89,8 @@ unresolved placeholder, implementer choice, or speculative dependency.
 | #7 | closed | The maintained Chroma exception completed through [PR #84](https://github.com/sriharshaguthikonda/easy-local-rag/pull/84) at GUI merge `4efa3674c7f4c49d8d58389116b862f28ae8306e`. The independently verified head passed 664 isolated regression tests. See the [verification receipt](ISSUE-007-lazy-chromadb-init.md#verification-receipt). |
 | #12 | closed | The one-time maintained Streamlit repair completed through [PR #88](https://github.com/sriharshaguthikonda/easy-local-rag/pull/88) at GUI merge `00bcf5d85ec6e881e10364f7501bafc4b1d626a0`. See the [verification receipt](ISSUE-012-streamlit-tts-worker.md#verification-receipt). |
 | #16 | closed | [PR #94](https://github.com/sriharshaguthikonda/easy-local-rag/pull/94) merged reproducible maintained Chroma setup at `2a8749e28f8147be8e0f6266a473b79bd05f64ed`. See the [Windows and Ubuntu verification receipt](ISSUE-016-dx-setup-docs.md#verification-receipt). |
-| #90 | active | The [reviewed packet](https://github.com/sriharshaguthikonda/easy-local-rag/pull/93) is frozen at maintained GUI head `2a8749e28f8147be8e0f6266a473b79bd05f64ed`, the #16 merge that landed after review. Implementation targets the maintained GUI branch; #16 closed before this activation. |
-| Active issue | #90 | Production enrolment, full #22, full #27, #2 and migration retain their gates. |
+| #90 | closed | [PR #98](https://github.com/sriharshaguthikonda/easy-local-rag/pull/98) merged to the maintained branch at `93199e470408c9c3223af1f71229c60fef44d155`. See the [verification receipt](ISSUE-090-persistent-lexical-index.md#verification-receipt). |
+| Active issue | none | Production enrolment, full #22, full #27, #2 and migration retain their gates. |
 
 Workers use this lifecycle exactly: `planner packet -> ChatGPT review -> GSD checker ->
 corrector -> docs merge -> separate activation PR merge -> implementer initial TDD commit -> code-review agent ->
@@ -189,7 +190,7 @@ approval, rollback, or scope means a separate packet.
 | #27 | P0 security | Open — answer-safety gate | [Grounded answers](ISSUE-027-grounded-answers.md) | Extends #5/#13 and owns structured validation associated with closed duplicate #14; after #24 and #21B/#22B, before #25. | [Issue #27](https://github.com/sriharshaguthikonda/easy-local-rag/issues/27) |
 | #37 | P1 developer experience | Closed — completed | [Ledger synchronization](ISSUE-037-ledger-sync.md) | Validator shipped through [PR #41](https://github.com/sriharshaguthikonda/easy-local-rag/pull/41). | [Issue #37](https://github.com/sriharshaguthikonda/easy-local-rag/issues/37) |
 | #38 | P0 bug | Closed — completed | [Streamlit evidence contract](ISSUE-038-streamlit-evidence-contract.md) | GUI implementation merged through [PR #42](https://github.com/sriharshaguthikonda/easy-local-rag/pull/42). | [Issue #38](https://github.com/sriharshaguthikonda/easy-local-rag/issues/38) |
-| #90 | P0 performance | Open — active, reviewed packet frozen | [Persistent lexical index](ISSUE-090-persistent-lexical-index.md) | One-time Chroma exception. #16 closed through PR #94 before activation and its maintained head is the implementation base. The #10 per-query index cost is tracked here; #11, #7, the store lock and migration gates stay in force. | [Issue #90](https://github.com/sriharshaguthikonda/easy-local-rag/issues/90) |
+| #90 | P0 performance | **Closed — independently verified through PR #98** | [Persistent lexical index](ISSUE-090-persistent-lexical-index.md) | One-time Chroma exception. #16 closed through PR #94 before activation and its maintained head is the implementation base. The #10 per-query index cost is tracked here; #11, #7, the store lock and migration gates stay in force. | [Issue #90](https://github.com/sriharshaguthikonda/easy-local-rag/issues/90) |
 
 ## Gate discipline
 
