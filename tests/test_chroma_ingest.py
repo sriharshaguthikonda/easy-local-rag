@@ -150,6 +150,7 @@ def test_cli_does_not_echo_invalid_input_or_arguments(tmp_path):
 def test_sync_noop_and_update_refresh_native_lexical_results(tmp_path):
     from chroma_hybrid_retrieval import _ensure_lexical, _read_selection, search_store
     from chroma_ingest import sync
+    from chroma_ingest_native import _valid_row
 
     root = tmp_path / "sources"
     root.mkdir()
@@ -170,6 +171,11 @@ def test_sync_noop_and_update_refresh_native_lexical_results(tmp_path):
     first = sync(root, store, "fixture", MODEL, embed=embed)
     assert first["added"] >= 1
     assert embedded
+    row = _native_rows(store)
+    identifier, metadata = row["ids"][0], dict(row["metadatas"][0])
+    assert _valid_row(identifier, metadata, metadata["elrag_root"], metadata["elrag_source"])
+    metadata["elrag_chunk_count"] = 2
+    assert not _valid_row(identifier, metadata, metadata["elrag_root"], metadata["elrag_source"])
     assert _lexical_parity(store, "original-only-token")
     embedded.clear()
     selection = _read_selection(store, "fixture")
@@ -276,6 +282,126 @@ def test_competing_source_write_rejects_stale_preflight(tmp_path, monkeypatch):
             chroma_ingest.sync(root, store, "fixture", MODEL, embed=lambda _: [0.0, 1.0])
     assert not is_pending(store, tmp_path / "state")
     assert _native_rows(store)["documents"] == ["competing committed version"]
+
+
+def test_deleted_source_reappearing_before_prune_is_retained(tmp_path, monkeypatch):
+    import chroma_ingest
+    from chroma_ingest_state import is_pending
+
+    root = tmp_path / "sources"
+    root.mkdir()
+    source = root / "article.txt"
+    source.write_text("owned source fixture", encoding="utf-8")
+    store = tmp_path / "chroma"
+    _create_labelled_store(store)
+    chroma_ingest.sync(root, store, "fixture", MODEL, embed=lambda _: [0.0, 1.0])
+    before = _native_rows(store)
+
+    source.unlink()
+    native = chroma_ingest._run_operation
+    fired = False
+
+    def race(operation, selection, **arguments):
+        nonlocal fired
+        if operation == "ingest_apply" and not fired:
+            fired = True
+            source.write_text("owned source fixture", encoding="utf-8")
+        return native(operation, selection, **arguments)
+
+    with monkeypatch.context() as fault:
+        fault.setattr(chroma_ingest, "_run_operation", race)
+        result = chroma_ingest.sync(root, store, "fixture", MODEL, prune=True)
+
+    assert (result["retained"], result["pruned"]) == (1, 0)
+
+    assert fired
+    assert not is_pending(store, tmp_path / "state")
+    after = _native_rows(store)
+    assert set(after["ids"]) == set(before["ids"])
+    assert after["documents"] == before["documents"]
+
+
+def test_source_changed_before_native_apply_keeps_healthy_snapshot(tmp_path, monkeypatch):
+    import chroma_ingest
+    from chroma_ingest_state import is_pending
+
+    root = tmp_path / "sources"
+    root.mkdir()
+    source = root / "article.txt"
+    source.write_text("healthy previous snapshot", encoding="utf-8")
+    store = tmp_path / "chroma"
+    _create_labelled_store(store)
+    chroma_ingest.sync(root, store, "fixture", MODEL, embed=lambda _: [0.0, 1.0])
+    before = _native_rows(store)
+    original_stat = source.stat()
+    source.write_text("updated previous snapshot", encoding="utf-8")
+    os.utime(source, ns=(original_stat.st_atime_ns, original_stat.st_mtime_ns))
+
+    native = chroma_ingest._run_operation
+    fired = False
+
+    def race(operation, selection, **arguments):
+        nonlocal fired
+        if operation == "ingest_apply" and not fired:
+            fired = True
+            source.write_text("mutated previous snapshot", encoding="utf-8")
+            os.utime(source, ns=(original_stat.st_atime_ns, original_stat.st_mtime_ns))
+        return native(operation, selection, **arguments)
+
+    with monkeypatch.context() as fault:
+        fault.setattr(chroma_ingest, "_run_operation", race)
+        with pytest.raises(chroma_ingest.IngestError, match="changed") as error:
+            chroma_ingest.sync(root, store, "fixture", MODEL, embed=lambda _: [0.0, 1.0])
+    assert error.value.code == "source_changed"
+    assert fired
+    assert not is_pending(store, tmp_path / "state")
+    after = _native_rows(store)
+    assert set(after["ids"]) == set(before["ids"])
+    assert after["documents"] == before["documents"]
+
+
+def test_rename_old_source_reappearing_before_native_apply_falls_back_to_add(
+    tmp_path, monkeypatch,
+):
+    import chroma_ingest
+    from chroma_ingest_state import is_pending
+
+    root = tmp_path / "sources"
+    root.mkdir()
+    original = root / "original.txt"
+    original.write_text("rename race fixture", encoding="utf-8")
+    store = tmp_path / "chroma"
+    _create_labelled_store(store)
+    chroma_ingest.sync(root, store, "fixture", MODEL, embed=lambda _: [0.0, 1.0])
+    before = _native_rows(store)
+    original_ids = set(before["ids"])
+
+    renamed = root / "renamed.txt"
+    original.rename(renamed)
+    native = chroma_ingest._run_operation
+    fired = False
+
+    def race(operation, selection, **arguments):
+        nonlocal fired
+        if operation == "ingest_apply" and not fired:
+            fired = True
+            original.write_text("reappeared old path", encoding="utf-8")
+        return native(operation, selection, **arguments)
+
+    with monkeypatch.context() as fault:
+        fault.setattr(chroma_ingest, "_run_operation", race)
+        result = chroma_ingest.sync(root, store, "fixture", MODEL, embed=lambda _: [0.0, 1.0])
+
+    assert fired
+    assert result["renamed"] == 0
+    assert result["added"] == 1
+    assert result["retained"] == 1
+    assert not is_pending(store, tmp_path / "state")
+    after = _native_rows(store)
+    assert original_ids <= set(after["ids"])
+    assert {meta["file_name"] for meta in after["metadatas"]} == {
+        str(original.resolve()), str(renamed.resolve()),
+    }
 
 
 def test_interrupted_supersession_fences_and_replays_without_source(tmp_path, monkeypatch):

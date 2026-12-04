@@ -133,6 +133,22 @@ def _hash_json(value: object) -> str:
     return hashlib.sha256(encoded).hexdigest()
 
 
+def chunk_identifier(metadata: Mapping[str, object]) -> str:
+    """Return the deterministic ID for one complete chunk metadata record."""
+
+    return _hash_json([
+        "elrag-chunk-1",
+        metadata["elrag_version"],
+        metadata["elrag_splitter"],
+        metadata["elrag_locator"],
+        metadata["elrag_ordinal"],
+        metadata["elrag_chunk_count"],
+        metadata["elrag_offset"],
+        metadata["elrag_end"],
+        metadata["elrag_chunk_sha256"],
+    ])
+
+
 def _is_reparse_or_symlink(info: os.stat_result) -> bool:
     if stat.S_ISLNK(info.st_mode):
         return True
@@ -204,6 +220,35 @@ def _root_key(root: Path) -> str:
     info = _lstat(root)
     canonical = os.path.normcase(os.path.abspath(os.fspath(root)))
     return _hash_json(["elrag-root-1", canonical, int(info.st_dev), int(info.st_ino)])
+
+
+def root_matches(root: os.PathLike[str] | str, root_key: str) -> bool:
+    """Check that a source root still has its scan-time physical identity."""
+    try:
+        return _root_key(_physical_root(root)) == root_key
+    except (IngestError, OSError, RuntimeError, TypeError, ValueError):
+        return False
+
+
+def source_is_absent(root: Path, relative: str) -> bool:
+    """Prove lexical absence under a verified root without following links."""
+    if not path_in_scope(relative) or "\\" in relative:
+        return False
+    parts = PurePosixPath(relative).parts
+    if not parts or "/".join(parts) != relative or (os.name == "nt" and any(":" in p for p in parts)):
+        return False
+    candidate = root
+    for index, part in enumerate(parts):
+        candidate = candidate / part
+        try:
+            info = candidate.lstat()
+        except FileNotFoundError:
+            return True
+        except (OSError, ValueError):
+            return False
+        if _is_reparse_or_symlink(info) or (index < len(parts) - 1 and not stat.S_ISDIR(info.st_mode)):
+            return False
+    return False
 
 
 def _identity(info: os.stat_result) -> tuple[int, int]:
@@ -795,7 +840,7 @@ def _chunk_sections(
         ["elrag-version-1", source_id, source.raw_sha256, source.parser_stamp]
     )
     splitter = TextSplitter(_SPLITTER_CAPACITY, overlap=_SPLITTER_OVERLAP, trim=False)
-    chunks: list[Chunk] = []
+    staged: list[tuple[str, dict[str, object]]] = []
     ordinal = 0
     for locator, text, label in sections:
         if not text:
@@ -810,18 +855,6 @@ def _chunk_sections(
             if start < 0 or end < start or text[start:end] != chunk_text:
                 raise IngestError("splitter_failed")
             digest = hashlib.sha256(chunk_text.encode("utf-8")).hexdigest()
-            chunk_id = _hash_json(
-                [
-                    "elrag-chunk-1",
-                    source_version,
-                    source.splitter_stamp,
-                    locator,
-                    ordinal,
-                    start,
-                    end,
-                    digest,
-                ]
-            )
             metadata: dict[str, object] = {
                 "elrag_ingest_v": 1,
                 "elrag_root": source.root_key,
@@ -841,15 +874,16 @@ def _chunk_sections(
             }
             if label:
                 metadata["elrag_section_label"] = label
-            chunks.append(Chunk(id=chunk_id, text=chunk_text, metadata=metadata))
+            staged.append((chunk_text, metadata))
             ordinal += 1
-            if len(chunks) > MAX_CHUNKS:
+            if len(staged) > MAX_CHUNKS:
                 raise IngestError("too_many_chunks")
-    count = len(chunks)
-    return tuple(
-        Chunk(chunk.id, chunk.text, {**chunk.metadata, "elrag_chunk_count": count})
-        for chunk in chunks
-    )
+    count = len(staged)
+    chunks: list[Chunk] = []
+    for chunk_text, metadata in staged:
+        metadata = {**metadata, "elrag_chunk_count": count}
+        chunks.append(Chunk(chunk_identifier(metadata), chunk_text, metadata))
+    return tuple(chunks)
 
 
 def _validate_source_path(source: SourceFile) -> None:

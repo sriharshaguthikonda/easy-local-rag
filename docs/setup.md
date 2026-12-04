@@ -341,8 +341,9 @@ source restores its deterministic chunk set.
 
 Missing sources are retained by default. With `--prune`, a complete scan can
 remove chunks this command owns for missing, in-scope sources. Changed
-sources can also replace their previously owned chunks. Back up the store
-before enabling either workflow on an important corpus. Existing CSV and
+sources can also replace their previously owned chunks. The native worker
+checks source identity or absence again immediately before recording a write.
+Back up the store before enabling either workflow on an important corpus. Existing CSV and
 watcher rows can coexist, so ingesting a file already represented in those
 rows can surface duplicate evidence. Prefer a separate collection when
 evaluating the new workflow with an existing corpus.
@@ -359,6 +360,9 @@ Run recovery with the same account and application-state directory. It uses a
 private SQLite record containing the pending source text and vectors and needs
 only the original Chroma store and collection. Keep the state directory local
 and private. Recover before switching versions or restoring a store backup.
+If the collection was replaced while an operation was pending, recovery refuses
+the replacement and keeps the store fenced. Replay requires the original
+collection and database file identity, which a copied backup may not preserve.
 The next search follows the [lexical index](lexical-index.md)'s normal refresh
 path. Use the existing restore procedure if a backup replaces the native store.
 Application fencing coordinates the maintained tools using the same

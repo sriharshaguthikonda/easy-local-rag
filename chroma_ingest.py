@@ -16,9 +16,8 @@ from collections.abc import Mapping, Sequence
 import json
 import math
 import os
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 import re
-import stat
 from typing import Any
 
 from chroma_hybrid_retrieval import (
@@ -29,13 +28,12 @@ from chroma_hybrid_retrieval import (
 from ingest_documents import (
     IngestError,
     _hash_json,
-    _physical_root,
-    _root_key,
     path_in_scope,
     prepare_source,
+    root_matches,
     scan_sources,
     source_identifier,
-    verify_source,
+    source_is_absent,
 )
 
 
@@ -187,61 +185,6 @@ def _grouped(rows: Sequence[Mapping[str, Any]], root_key: str):
         if isinstance(source_id, str):
             groups[source_id].append(dict(row))
     return dict(groups)
-
-
-def _safe_existing_path(root: Path, relative: str) -> bool:
-    """Return true unless a missing path is proven safe for rename/prune."""
-    try:
-        root_info = root.lstat()
-        if (
-            stat.S_ISLNK(root_info.st_mode)
-            or getattr(root_info, "st_file_attributes", 0) & 0x400
-            or not stat.S_ISDIR(root_info.st_mode)
-        ):
-            return True
-        raw = os.fspath(relative)
-        if os.path.isabs(raw) or re.match(r"^[A-Za-z]:", raw):
-            return True
-        normalized = _relative(raw)
-        parts = PurePosixPath(normalized).parts
-        if not parts or any(part in {"", ".", ".."} for part in parts):
-            return True
-        candidate = root.joinpath(*parts)
-        # A present regular, special, linked or broken-linked path is not a
-        # deletion/rename proof.  lstat is used throughout; a permission
-        # failure is conservatively treated as present.
-        current = root
-        for part in parts[:-1]:
-            current = current / part
-            try:
-                info = current.lstat()
-            except FileNotFoundError:
-                break
-            except (PermissionError, OSError):
-                return True
-            if stat.S_ISLNK(info.st_mode) or getattr(info, "st_file_attributes", 0) & 0x400:
-                return True
-            if not stat.S_ISDIR(info.st_mode):
-                return True
-        try:
-            candidate.lstat()
-        except FileNotFoundError:
-            return False
-        except (PermissionError, OSError):
-            return True
-        return True
-    except (OSError, RuntimeError, TypeError, ValueError):
-        return True
-
-
-def _stable_root(inventory: Any) -> bool:
-    """Return true only while the parser's physical root is unchanged."""
-
-    try:
-        physical = _physical_root(inventory.root)
-        return _root_key(physical) == str(inventory.root_key)
-    except (IngestError, OSError, RuntimeError, TypeError, ValueError):
-        return False
 
 
 def _exact_group_path(source: Any, rows: Sequence[Mapping[str, Any]]) -> bool:
@@ -459,6 +402,23 @@ def _payload(selection, model, root_key, source_id, expected, upserts, updates, 
     }
 
 
+def _publish_source(selection, payload, root, source=None):
+    """Send the live filesystem proof separately from the replay payload."""
+    fingerprint = None
+    if source is not None:
+        fingerprint = {
+            "root_identity": list(source.root_identity),
+            "file_identity": list(source.file_identity),
+            "size": source.size,
+            "mtime_ns": source.mtime_ns,
+        }
+    try:
+        _run_operation("ingest_apply", selection, payload=payload,
+                       guard={"root": str(root), "fingerprint": fingerprint})
+    except ChromaAccessError as error:
+        raise IngestError(error.code) from error
+
+
 def _normalise_selection(path: Any, name: str | None = None):
     try:
         return _read_selection(path, name)
@@ -479,7 +439,7 @@ def _prepare_records(inventory: Any, source: Any, source_id: str):
 
 
 def _rename_pairs(inventory: Any, sources: Sequence[Any], ids: Mapping[str, str], groups: Mapping[str, Sequence[Mapping[str, Any]]], includes, excludes):
-    if not bool(getattr(inventory, "complete", False)) or not _stable_root(inventory):
+    if not inventory.complete or not root_matches(inventory.root, inventory.root_key):
         return {}
     current = {_compare_key(source.relative_path) for source in sources}
     new_by_key: dict[tuple[str, str, str], list[str]] = defaultdict(list)
@@ -504,7 +464,7 @@ def _rename_pairs(inventory: Any, sources: Sequence[Any], ids: Mapping[str, str]
             continue
         if _compare_key(old_path) in current or not path_in_scope(old_path, includes, excludes):
             continue
-        if _safe_existing_path(root, old_path):
+        if not source_is_absent(root, old_path):
             continue
         old_by_key[(digest, str(parser), str(splitter))].append(sid)
     pairs: dict[str, str] = {}
@@ -516,9 +476,8 @@ def _rename_pairs(inventory: Any, sources: Sequence[Any], ids: Mapping[str, str]
 
 
 def _rename_updates(source: Any, old_rows: Sequence[Mapping[str, Any]]):
-    # The parser has already verified this exact path immediately before the
-    # native publication.  Resolving again here could follow a replacement
-    # link/reparse point between verification and metadata construction.
+    # Use the scan-time locator. The native worker checks the source before
+    # publication, so construction never needs to resolve a replacement link.
     absolute = str(Path(str(source.absolute_path)))
     return [
         {
@@ -676,21 +635,18 @@ def _apply_rename(
     requires_absence = plan["kind"] == "rename"
     if not isinstance(old_path, str):
         return False
-    if requires_absence and _safe_existing_path(Path(inventory.root), old_path):
-        return False
-    # Both checks deliberately happen after all preparation and directly before
-    # constructing the payload submitted to the guarded native operation.
-    verify_source(source)
-    if requires_absence and _safe_existing_path(Path(inventory.root), old_path):
+    if requires_absence and not source_is_absent(Path(inventory.root), old_path):
         return False
     payload = _payload(
         selection, embedding_model, inventory.root_key, str(plan["existing_id"]),
         _expected(old_rows), [], _rename_updates(source, old_rows), [], plan["dimension"],
     )
     try:
-        _run_operation("ingest_apply", selection, payload=payload)
-    except ChromaAccessError as error:
-        raise IngestError(error.code) from error
+        _publish_source(selection, payload, inventory.root, source)
+    except IngestError as error:
+        if requires_absence and error.code == "source_present":
+            return False
+        raise
     return True
 
 
@@ -715,18 +671,12 @@ def _prune_or_retain(
         if not can_prune or not isinstance(old_path, str) or not path_in_scope(old_path, includes, excludes):
             output["retained"] += 1
             continue
-        if not _stable_root(inventory):
+        if not root_matches(inventory.root, inventory.root_key):
             output["retained"] += 1
             can_prune = False
             continue
-        # A true result means present, linked, invalid or otherwise unclear;
-        # only a proven lexical absence can authorize a delete.
-        if _safe_existing_path(Path(inventory.root), old_path):
+        if not source_is_absent(Path(inventory.root), old_path):
             output["retained"] += 1
-            continue
-        if not _stable_root(inventory):
-            output["retained"] += 1
-            can_prune = False
             continue
         payload = _payload(
             selection, embedding_model, inventory.root_key, str(source_id),
@@ -736,9 +686,13 @@ def _prune_or_retain(
             output["pruned"] += 1
             continue
         try:
-            _run_operation("ingest_apply", selection, payload=payload)
-        except ChromaAccessError as error:
-            raise IngestError(error.code) from error
+            _publish_source(selection, payload, inventory.root)
+        except IngestError as error:
+            if error.code not in {"source_present", "source_changed"}:
+                raise
+            output["retained"] += 1
+            can_prune = error.code == "source_present"
+            continue
         output["pruned"] += 1
 
 
@@ -810,19 +764,13 @@ def sync(root, store, collection, embedding_model, *, includes=(), excludes=(), 
             if provider is None:
                 provider = _OllamaEmbedder(embedding_model)
             upserts, source_dimension = _embed(records, provider, dimension)
-            # Verify after embedding and immediately before handing the exact
-            # operation to the journal/native boundary.
-            verify_source(source)
             upsert_ids = {item["id"] for item in upserts}
             stale = [row["id"] for row in plan["existing"] if row["id"] not in upsert_ids]
             payload = _payload(
                 selection, embedding_model, inventory.root_key, source_id,
                 _expected(plan["existing"]), upserts, [], stale, source_dimension,
             )
-            try:
-                _run_operation("ingest_apply", selection, payload=payload)
-            except ChromaAccessError as error:
-                raise IngestError(error.code) from error
+            _publish_source(selection, payload, inventory.root, source)
             output["replaced" if plan["existing"] else "added"] += 1
             handled.add(str(plan["existing_id"] if plan["existing"] else source_id))
             dimension = source_dimension

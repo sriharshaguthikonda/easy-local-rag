@@ -2,6 +2,8 @@
 
 import hashlib
 import math
+import os
+from pathlib import Path, PurePosixPath
 import re
 
 import numpy as np
@@ -9,7 +11,15 @@ import numpy as np
 import chroma_hybrid_retrieval as hybrid
 from chroma_ingest_state import StateError, clear, load, save
 from embedding_contract import EmbeddingContractError, validate_embedding_compatibility
-from ingest_documents import IngestError, _hash_json
+from ingest_documents import (
+    IngestError,
+    SourceFile,
+    _hash_json,
+    chunk_identifier,
+    root_matches,
+    source_is_absent,
+    verify_source,
+)
 
 _MAX_BATCH = 128
 _MAX_CHUNKS = 1024
@@ -62,11 +72,7 @@ def _valid_row(identifier, metadata, root_key, source_id=None):
         return False
     version = _hash_json(["elrag-version-1", metadata["elrag_source"], metadata["elrag_sha256"],
                           metadata["elrag_parser"]])
-    return metadata["elrag_version"] == version and identifier == _hash_json([
-        "elrag-chunk-1", version, metadata["elrag_splitter"], metadata["elrag_locator"],
-        metadata["elrag_ordinal"], metadata["elrag_offset"], metadata["elrag_end"],
-        metadata["elrag_chunk_sha256"],
-    ])
+    return metadata["elrag_version"] == version and identifier == chunk_identifier(metadata)
 
 
 def _where(root_key, **fields):
@@ -245,7 +251,59 @@ def _verify_rows(collection, payload, expected, final, path, limit, *, phase):
     return native
 
 
-def _apply(selection, payload, *, recovery):
+def _verify_source_guard(payload, expected, final, guard):
+    """Check the live source state at the native publication boundary."""
+    if not isinstance(guard, dict) or set(guard) != {"root", "fingerprint"}:
+        raise IngestError("invalid_source_guard")
+    if not isinstance(guard["root"], str) or not Path(guard["root"]).is_absolute():
+        raise IngestError("invalid_source_guard")
+    root = Path(guard["root"])
+    root_key = payload["root_key"]
+    if not root_matches(root, root_key):
+        raise IngestError("source_changed")
+
+    fingerprint = guard["fingerprint"]
+    current_path = None
+    if final:
+        fields = {"root_identity", "file_identity", "size", "mtime_ns"}
+        if not isinstance(fingerprint, dict) or set(fingerprint) != fields:
+            raise IngestError("invalid_source_guard")
+        for key in ("root_identity", "file_identity"):
+            identity = fingerprint[key]
+            if (not isinstance(identity, list) or len(identity) != 2
+                    or any(type(value) is not int for value in identity)):
+                raise IngestError("invalid_source_guard")
+        if (type(fingerprint["size"]) is not int or fingerprint["size"] < 0
+                or type(fingerprint["mtime_ns"]) is not int):
+            raise IngestError("invalid_source_guard")
+        metadata = next(iter(final.values()))
+        current_path = metadata["elrag_path"]
+        source = SourceFile(
+            root=root, root_key=root_key, relative_path=current_path,
+            absolute_path=Path(metadata["file_name"]), raw_sha256=metadata["elrag_sha256"],
+            mtime=metadata["modification_time"], parser_stamp=metadata["elrag_parser"],
+            root_identity=tuple(fingerprint["root_identity"]),
+            file_identity=tuple(fingerprint["file_identity"]),
+            size=fingerprint["size"], mtime_ns=fingerprint["mtime_ns"],
+        )
+        verify_source(source)
+    elif fingerprint is not None:
+        raise IngestError("invalid_source_guard")
+
+    if not final or payload["updates"]:
+        previous = {(row["elrag_path"], row["file_name"]) for row in expected.values()}
+        if len(previous) != 1:
+            raise IngestError("invalid_source_guard")
+        old_path, old_locator = previous.pop()
+        if current_path is None or os.path.normcase(old_path) != os.path.normcase(current_path):
+            candidate = root.joinpath(*PurePosixPath(old_path).parts)
+            if Path(old_locator) != candidate or not source_is_absent(root, old_path):
+                raise IngestError("source_present")
+    if not root_matches(root, root_key):
+        raise IngestError("source_changed")
+
+
+def _apply(selection, payload, *, recovery, guard=None):
     if not selection.get("expected_id") or selection.get("expected_file_identity") is None:
         raise IngestError("invalid_recovery_payload")
     expected, final, path = _operation(payload, selection)
@@ -262,6 +320,7 @@ def _apply(selection, payload, *, recovery):
                            phase="replay" if recovery else "preflight")
 
     if not recovery:
+        _verify_source_guard(payload, expected, final, guard)
         save(selection["path"], hybrid.state_root(), payload)
     upserts = payload["upserts"]
     if recovery:
@@ -314,7 +373,7 @@ def native_operation(operation, selection, **arguments):
             if operation == "ingest_inventory":
                 return _inventory(selection, **arguments)
             if operation == "ingest_apply":
-                return _apply(selection, arguments["payload"], recovery=False)
+                return _apply(selection, arguments["payload"], recovery=False, guard=arguments.get("guard"))
         raise IngestError("invalid_operation")
     except StateError as error:
         raise IngestError("invalid_recovery_state") from error
