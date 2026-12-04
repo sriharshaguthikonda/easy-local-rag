@@ -1,10 +1,8 @@
 """Private, durable record of the one in-flight mutation per Chroma store."""
 
-import csv
 import hashlib
 import json
 import os
-import re
 import sqlite3
 import stat
 import subprocess
@@ -54,19 +52,27 @@ def _private_permissions(path):
 def _restrict_windows_directory(path):
     # Restrict this application's new per-store directory before storing any
     # content. Rollback journal sidecars inherit the directory's private ACL.
-    system32 = Path(os.environ["SystemRoot"]) / "System32"
-    result = subprocess.run(
-        [system32 / "whoami.exe", "/user", "/fo", "csv", "/nh"],
-        capture_output=True, text=True, errors="replace", check=True, timeout=10,
-        creationflags=subprocess.CREATE_NO_WINDOW,
+    powershell = (
+        Path(os.environ["SystemRoot"])
+        / "System32"
+        / "WindowsPowerShell"
+        / "v1.0"
+        / "powershell.exe"
     )
-    _, sid = next(csv.reader(result.stdout.strip().splitlines()))
-    if not re.fullmatch(r"S-1-[0-9-]+", sid):
-        raise StateError("invalid_recovery_state")
+    command = (
+        "$ErrorActionPreference='Stop'; "
+        "$sid=[Security.Principal.WindowsIdentity]::GetCurrent().User.Value; "
+        "$sddl='D:P(A;OICI;FA;;;SY)'; "
+        "if ($sid -ne 'S-1-5-18') { $sddl += \"(A;OICI;FA;;;$sid)\" }; "
+        "$acl=[Security.AccessControl.DirectorySecurity]::new(); "
+        "$acl.SetSecurityDescriptorSddlForm($sddl,[Security.AccessControl.AccessControlSections]::Access); "
+        "[IO.Directory]::SetAccessControl($env:ELRAG_JOURNAL_DIRECTORY,$acl)"
+    )
     subprocess.run(
-        [system32 / "icacls.exe", path, "/inheritance:r", "/grant:r",
-         f"*{sid}:(OI)(CI)F", "*S-1-5-18:(OI)(CI)F"],
-        capture_output=True, check=True, timeout=10, creationflags=subprocess.CREATE_NO_WINDOW,
+        [powershell, "-NoProfile", "-NonInteractive", "-Command", command],
+        env={**os.environ, "ELRAG_JOURNAL_DIRECTORY": os.fspath(path)},
+        capture_output=True, check=True, timeout=15,
+        creationflags=subprocess.CREATE_NO_WINDOW,
     )
 
 

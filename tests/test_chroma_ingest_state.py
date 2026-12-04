@@ -15,6 +15,20 @@ def test_pending_record_requires_explicit_clear(tmp_path):
     assert not is_pending(store, state_dir)
     assert not state_dir.exists()
 
+    journal = journal_path(store, state_dir)
+    if os.name == "nt":
+        # Exercise normalization when the per-store directory already has a
+        # broad explicit grant.  The production path must replace it before
+        # the first journal is published, rather than merely adding its own
+        # user and LocalSystem entries.
+        journal.parent.mkdir(parents=True, exist_ok=True)
+        system32 = Path(os.environ["SystemRoot"]) / "System32"
+        subprocess.run(
+            [system32 / "icacls.exe", journal.parent, "/grant:r", "*S-1-5-32-545:(OI)(CI)RX"],
+            capture_output=True, timeout=15, check=True,
+            creationflags=subprocess.CREATE_NO_WINDOW,
+        )
+
     payload = {"target": "synthetic", "documents": ["offline fixture"]}
     save(store, state_dir, payload)
     assert is_pending(store, state_dir)
@@ -24,23 +38,47 @@ def test_pending_record_requires_explicit_clear(tmp_path):
         save(store, state_dir, {"target": "other"})
     assert load(store, state_dir) == payload
 
-    journal = journal_path(store, state_dir)
     if os.name == "posix":
         assert stat.S_IMODE(journal.parent.stat().st_mode) == 0o700
         assert stat.S_IMODE(journal.stat().st_mode) == 0o600
     elif os.name == "nt":
         powershell = Path(os.environ["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
-        subprocess.run(
-            [powershell, "-NoProfile", "-NonInteractive", "-Command",
-             "$acl = [System.IO.Directory]::GetAccessControl($env:ELRAG_TEST_STATE); "
-             "if (-not $acl.AreAccessRulesProtected) { exit 1 }; "
-             "$sids = $acl.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier]); "
-             "$owner = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value; "
-             "if (@($sids.IdentityReference.Value | Where-Object { $_ -notin @('S-1-5-18', $owner) }).Count "
-             "-or $owner -notin $sids.IdentityReference.Value) { exit 1 }"],
-            env={**os.environ, "ELRAG_TEST_STATE": str(journal.parent)},
-            capture_output=True, timeout=15, check=True,
+        acl_script = r'''
+$ErrorActionPreference = 'Stop'
+$token = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+$system = 'S-1-5-18'
+$expectedCount = @($token, $system | Select-Object -Unique).Count
+$directory = [System.IO.Directory]::GetAccessControl($env:ELRAG_TEST_STATE)
+if (-not $directory.AreAccessRulesProtected) { exit 11 }
+$direct = @($directory.GetAccessRules($true, $false, [System.Security.Principal.SecurityIdentifier]))
+$directorySids = New-Object 'System.Collections.Generic.HashSet[string]'
+foreach ($rule in $direct) {
+    $sid = $rule.IdentityReference.Value
+    [void]$directorySids.Add($sid)
+    if ($sid -ne $token -and $sid -ne $system) { exit 12 }
+    if ($rule.AccessControlType -ne [System.Security.AccessControl.AccessControlType]::Allow) { exit 13 }
+}
+if ($directorySids.Count -ne $expectedCount -or -not $directorySids.Contains($token) -or -not $directorySids.Contains($system)) { exit 14 }
+
+$file = [System.IO.File]::GetAccessControl($env:ELRAG_TEST_JOURNAL)
+$inherited = @($file.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier]))
+$fileSids = New-Object 'System.Collections.Generic.HashSet[string]'
+foreach ($rule in $inherited) {
+    $sid = $rule.IdentityReference.Value
+    [void]$fileSids.Add($sid)
+    if (-not $rule.IsInherited -or ($sid -ne $token -and $sid -ne $system)) { exit 15 }
+}
+if ($fileSids.Count -ne $expectedCount -or -not $fileSids.Contains($token) -or -not $fileSids.Contains($system)) { exit 16 }
+Write-Output 'ACL_OK'
+'''
+        result = subprocess.run(
+            [powershell, "-NoProfile", "-NonInteractive", "-Command", acl_script],
+            env={**os.environ, "ELRAG_TEST_STATE": str(journal.parent),
+                 "ELRAG_TEST_JOURNAL": str(journal)},
+            capture_output=True, text=True, timeout=15,
         )
+        assert result.returncode == 0, f"ACL_CHECK_FAILED_{result.returncode}"
+        assert result.stdout.strip() == "ACL_OK"
 
     clear(store, state_dir)
     assert not is_pending(store, state_dir)
