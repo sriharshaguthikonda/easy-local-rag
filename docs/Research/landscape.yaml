@@ -231,3 +231,69 @@ issue_090:
     verified: documentation
     recheck_after: 2027-05-30
     decision: Reuse on index connections so freed pages are overwritten. Deleted text may remain inside live FTS segments until they merge; the README states that deleting the index is not secure erasure.
+
+
+# Issue #20 maintained Chroma ingestion
+# Looked for local corpus sync, source-scoped incremental indexing, document
+# hash and cleanup, watcher/scan recovery, offline parsing, and crash replay.
+# Surfaces: GitHub repository/code/issue/PR searches, ecosyste.ms,
+# Hacker News, npm and PyPI. The second pass used file synchronization and
+# parser vocabulary. Retained URLs below all returned HTTP 200 on 2026-12-04.
+# Discarded URLs: 0. GitHub issue/PR search syntax also returned two query
+# errors; those results supplied no evidence.
+issue_020_maintained_chroma:
+  - name: Chroma update and upsert API
+    url: https://docs.trychroma.com/docs/collections/update-data
+    verified: live
+    recheck_after: 2027-03-04
+    decision: Reuse the pinned native API for explicit IDs, metadata updates, vectors, and deletes. A synthetic 1.0.16 probe confirmed metadata-only updates advance the lexical revision and keep the vector.
+  - name: LangChain Indexing API
+    url: https://raw.githubusercontent.com/langchain-ai/langchain/master/libs/core/langchain_core/indexing/api.py
+    verified: source
+    recheck_after: 2027-03-04
+    decision: Reuse the source-scoped cleanup and write-first ordering ideas. The implementation writes and deletes in the destination separately from record-manager updates, leaving the publication and recovery boundary to the caller.
+  - name: LlamaIndex ingestion pipeline
+    url: https://raw.githubusercontent.com/run-llama/llama_index/main/llama-index-core/llama_index/core/ingestion/pipeline.py
+    verified: source
+    recheck_after: 2027-03-04
+    decision: Reuse the content comparison and separated transforms ideas. Its replacement removes the previous source from the document and vector stores before the new transforms and vector-store add finish.
+  - name: Haystack DocumentWriter
+    url: https://raw.githubusercontent.com/deepset-ai/haystack/main/haystack/components/writers/document_writer.py
+    verified: source
+    recheck_after: 2027-03-04
+    decision: The writer delegates duplicate handling to the document store. Source reconciliation and cross-operation recovery would still need an adapter.
+  - name: Syncthing filesystem scanner
+    url: https://raw.githubusercontent.com/syncthing/syncthing/main/lib/scanner/walk.go
+    verified: source
+    recheck_after: 2027-03-04
+    decision: Reuse the full inventory as authority and watcher notifications as hints. Peer synchronization and its Go runtime do not fit the local Chroma interface.
+  - name: Watchdog
+    url: https://github.com/gorakhargosh/watchdog
+    verified: source
+    recheck_after: 2027-03-04
+    decision: Already locked in the ingest profile. The existing watcher can retain event delivery for compatibility; deterministic reconciliation needs a scan to cover missed events and downtime.
+  - name: semantic-text-splitter
+    url: https://github.com/benbrandt/text-splitter
+    verified: live
+    recheck_after: 2027-03-04
+    decision: Reuse the existing pinned deterministic splitter for text offsets. Two calls with identical parameters returned identical text and offsets on the local pinned runtime.
+  - name: Beautiful Soup
+    url: https://www.crummy.com/software/BeautifulSoup/bs4/doc/
+    verified: documentation
+    recheck_after: 2027-03-04
+    decision: Reuse the existing locked HTML parser with the standard html.parser backend selected explicitly.
+  - name: pypdf
+    url: https://github.com/py-pdf/pypdf
+    verified: live
+    recheck_after: 2027-03-04
+    decision: A synthetic two-page PDF extracted both page labels offline in memory with 7.2.0. Image-only pages need OCR outside this parser.
+  - name: python-docx
+    url: https://github.com/python-openxml/python-docx
+    verified: live
+    recheck_after: 2027-03-04
+    decision: Synthetic heading, paragraph and table order passed offline in memory with 1.2.0, without an office application.
+  - name: Docling
+    url: https://github.com/docling-project/docling
+    verified: documentation
+    recheck_after: 2027-03-04
+    decision: Recheck for layout-sensitive documents or OCR. Specialized parsers cover the initial text formats with a smaller runtime and offline setup.
