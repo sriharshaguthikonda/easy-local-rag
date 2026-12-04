@@ -2,6 +2,7 @@
 
 from contextlib import closing, contextmanager
 from dataclasses import dataclass
+from functools import lru_cache
 import hashlib
 from importlib.resources import files
 import json
@@ -15,10 +16,12 @@ import subprocess
 import sys
 from tempfile import TemporaryDirectory
 import time
+from types import SimpleNamespace
 
 from chromadb.api.models.Collection import Collection
 import numpy as np
 
+import chroma_lexical_index as lexical
 from embedding_contract import EmbeddingContractError, validate_embedding_compatibility
 from hybrid_rank_fusion import fuse_candidates
 
@@ -29,7 +32,16 @@ MAX_EVIDENCE_BYTES = 32 * 1024 * 1024
 MAX_INDEX_BYTES = 2 * 1024**3
 CAPTURE_SECONDS = 90
 LOCK_SECONDS = 15
-CAPTURE_PROCESS_TIMEOUT = CAPTURE_SECONDS + 2 * LOCK_SECONDS + 10
+# One search may build the lexical index once and retry its capture a
+# bounded number of times. The capture and lock bounds are unchanged.
+MAX_CAPTURE_ATTEMPTS = lexical.MAX_ATTEMPTS
+CAPTURE_PROCESS_TIMEOUT = (
+    lexical.BUILD_SECONDS + MAX_CAPTURE_ATTEMPTS * (CAPTURE_SECONDS + LOCK_SECONDS) + 10
+)
+WHERE_UNPAGED_ROWS = 50_000
+NO_CATALOG = "no-catalog"
+NO_DIRECT_READ = "no-direct-read"
+_RETRY = object()
 
 # Chroma 1.5.9 embeds these SQL files only in its Rust bindings. The digests
 # are from the matching release sources, verified against its native catalog.
@@ -42,6 +54,14 @@ LOCAL_CHROMA_APIS = {"chromadb.api.rust.RustBindingsAPI", "chromadb.api.segment.
 
 class RetrievalError(RuntimeError):
     """A complete retrieval could not be produced."""
+
+
+class _CandidateUnavailable(RetrievalError):
+    """A candidate disappeared while the native result was being hydrated."""
+
+
+class _HydratedDocumentMismatch(RetrievalError):
+    """A native hydrated document disagreed with the persistent index."""
 
 
 class ChromaAccessError(RetrievalError):
@@ -86,21 +106,25 @@ class ChromaSelection:
         _run_operation("validate", persistent_selection(self))
 
     def validate_for_retrieval(self, embedding_model):
-        _run_operation("ready", persistent_selection(self), embedding_model=embedding_model)
+        _validate_for_retrieval(persistent_selection(self), embedding_model)
 
 
 def canonical_store_path(path):
     return os.path.normcase(str(Path(path).resolve()))
 
 
-@contextmanager
-def store_lock(path):
-    """Serialize native readers and managed writers for the same store."""
-    state_root = Path(
+def state_root():
+    """Per-account runtime state: lock files and the derived lexical index."""
+    return Path(
         os.environ.get("LOCALAPPDATA") or os.environ.get("XDG_STATE_HOME")
         or (Path.home() / ".local" / "state")
     )
-    lock_dir = state_root / "easy-local-rag" / "chroma-locks"
+
+
+@contextmanager
+def store_lock(path):
+    """Serialize native readers and managed writers for the same store."""
+    lock_dir = state_root() / "easy-local-rag" / "chroma-locks"
     lock_dir.mkdir(parents=True, exist_ok=True)
     digest = hashlib.sha256(canonical_store_path(path).encode("utf-8")).hexdigest()
     with (lock_dir / f"{digest}.lock").open("a+b", buffering=0) as handle:
@@ -233,8 +257,7 @@ def list_existing_collections(path):
 
 def validate_existing_collection(path, name, *, embedding_model, expected_id=None, expected_file_identity=None):
     """Check that the exact collection can be used before provider rewriting."""
-    selection = _read_selection(path, name, expected_id, expected_file_identity)
-    _run_operation("ready", selection, embedding_model=embedding_model)
+    _validate_for_retrieval(_read_selection(path, name, expected_id, expected_file_identity), embedding_model)
 
 
 def _database_identity(database):
@@ -437,7 +460,67 @@ def _check_selection(collection, expected_id, embedding_model):
     return embedding_model is None or validate_embedding_compatibility(collection, embedding_model)
 
 
-def _inspect(selection, embedding_model):
+def _guarded_database(selection):
+    """Run the reader guards and return the catalog path and file identity without a native client."""
+    _check_store_alias(selection)
+    database = Path(selection["path"]) / "chroma.sqlite3"
+    identity = _database_identity(database)
+    expected = selection.get("expected_file_identity")
+    if expected is not None and tuple(expected) != identity:
+        raise ChromaAccessError("changed")
+    _validate_schema(database, _local_settings(migrations="validate"))
+    if _database_identity(database) != identity:
+        raise ChromaAccessError("changed")
+    return database, identity
+
+
+def _open_catalog(selection):
+    """Open the read-only catalog after the same guards as a native reader."""
+    database, identity = _guarded_database(selection)
+    return lexical.Catalog.open(database, identity)
+
+
+def _catalog_facts(selection):
+    """Return the collection UUID, typed metadata and record count as the native guards see them."""
+    from chromadb.config import DEFAULT_DATABASE, DEFAULT_TENANT
+
+    with _open_catalog(selection) as catalog:
+        collection_id = catalog.collection_id(
+            selection["name"], selection.get("tenant") or DEFAULT_TENANT,
+            selection.get("database") or DEFAULT_DATABASE,
+        )
+        if collection_id is None:
+            raise ChromaAccessError("changed" if selection.get("expected_id") else "missing_collection")
+        if selection.get("expected_id") is not None and collection_id != selection["expected_id"]:
+            raise ChromaAccessError("changed")
+        return collection_id, catalog.metadata(collection_id), catalog.count(collection_id)
+
+
+def _catalog_failure(error):
+    """Keep the existing busy code; any other catalog failure selects the native path."""
+    if error.reason == "busy":
+        raise ChromaAccessError("busy") from error
+
+
+def _validate_for_retrieval(selection, embedding_model):
+    """Reject an unusable collection before any provider call without opening a native client.
+
+    The catalog answers in-process. An empty collection, an unreadable catalog
+    or a layout this adapter does not know uses the native operation instead.
+    """
+    try:
+        with store_lock(selection["path"]):
+            _collection_id, metadata, count = _catalog_facts(selection)
+        if count and validate_embedding_compatibility(
+            SimpleNamespace(metadata=metadata, count=lambda: count), embedding_model
+        ):
+            return
+    except lexical.LexicalIndexError as error:
+        _catalog_failure(error)
+    _run_operation("ready", selection, embedding_model=embedding_model)
+
+
+def _native_inspect(selection, embedding_model):
     with store_lock(selection["path"]):
         collection = _open_selection(selection)
         if not _check_selection(collection, selection.get("expected_id"), embedding_model):
@@ -447,15 +530,184 @@ def _inspect(selection, embedding_model):
         return str(collection.id)
 
 
+def _inspect(selection, embedding_model, native=None):
+    """Validate before any provider call, in-process when the catalog can answer.
+
+    ``native`` runs the previous path and takes the store lock itself; it is
+    called only after this function has released the lock. An empty collection
+    is always confirmed natively.
+    """
+    if native is None:
+        def native():
+            return _native_inspect(selection, embedding_model)
+    try:
+        with store_lock(selection["path"]):
+            collection_id, metadata, count = _catalog_facts(selection)
+        if count:
+            if embedding_model is None or validate_embedding_compatibility(
+                SimpleNamespace(metadata=metadata, count=lambda: count), embedding_model
+            ):
+                return collection_id
+            return None
+    except lexical.LexicalIndexError as error:
+        _catalog_failure(error)
+    return native()
+
+
 def _capture_selection(selection, embedding_model, options):
+    """Capture in this process, which has not opened the vector index before now."""
+    stamp = _ensure_lexical(selection) if _needs_index(options) else None
+    for _ in range(MAX_CAPTURE_ATTEMPTS):
+        result = _capture_once(selection, embedding_model, options, stamp)
+        if result is not _RETRY:
+            return result
+        stamp = _ensure_lexical(selection)
+    raise RetrievalError("The Chroma store kept changing during retrieval.")
+
+
+def _needs_index(options):
+    """The persistent index serves the lexical leg and the GUI text filter, nothing else."""
+    return bool(options.get("filter_text")) or (
+        options.get("lexical_weight", 1) > 0 and bool(_fts_query(options["query"]))
+    )
+
+
+@lru_cache(maxsize=1)
+def _layout_key():
+    """Name the runtime and catalog layout that a direct-read confirmation applies to."""
+    import chromadb
+    from chromadb.db.migrations import find_migrations
+
+    migrations = files("chromadb.migrations")
+    algorithm = _local_settings(migrations="validate").migrations_hash_algorithm
+    catalog = sorted(
+        (directory, entry["version"], entry["hash"])
+        for directory in ("embeddings_queue", "metadb", "sysdb")
+        for entry in find_migrations(migrations / directory, "sqlite", algorithm)
+    )
+    digest = hashlib.sha256(json.dumps([catalog, sorted(RUST_159_MIGRATIONS.items())]).encode("utf-8")).hexdigest()
+    return "|".join((
+        "chroma-lexical-index", str(lexical.SCHEMA_VERSION), chromadb.__version__, sqlite3.sqlite_version, digest,
+    ))
+
+
+def _lexical_scope(selection):
+    """Return the index directory and the marker scope: this layout in this store file."""
+    _database, identity = _guarded_database(selection)
+    directory = lexical.store_directory(state_root(), selection["path"])
+    return directory, json.dumps([_layout_key(), list(identity)])
+
+
+def _lexical_error(error, selection=None):
+    """Return the retrieval error for an index failure, or None when the catalog cannot serve the store."""
+    if error.reason == "layout":
+        directory, scope = _lexical_scope(selection)
+        lexical.reject(directory, NO_CATALOG, scope)
+        return None
+    messages = {
+        "oversized": "A Chroma chunk exceeds the lexical text limit.",
+        "duplicate": "Chroma returned a duplicate eligible chunk ID.",
+        "limit": "The Chroma lexical index exceeds its size limit.",
+        "budget": "The Chroma lexical index build exceeded its time limit.",
+        "changed": "The Chroma store kept changing during retrieval.",
+    }
+    if error.reason in messages:
+        return RetrievalError(messages[error.reason])
+    if error.reason == "busy":
+        return ChromaAccessError("busy")
+    if error.reason == "missing":
+        return ChromaAccessError("changed" if selection.get("expected_id") else "missing_collection")
+    return RetrievalError("The Chroma lexical index could not be created or read.")
+
+
+def _ensure_lexical(selection):
+    """Return a verified index stamp for the selection, or None when the catalog cannot serve it."""
+    directory, scope = _lexical_scope(selection)
+    if lexical.marker(directory, NO_CATALOG, scope):
+        return None
+    from chromadb.config import DEFAULT_DATABASE, DEFAULT_TENANT
+
+    deadline = time.monotonic() + lexical.BUILD_SECONDS
+
+    def fallback_rows():
+        for page in _pages(_open_selection(selection), None, deadline):
+            for chunk_id, document, _metadata in page:
+                yield chunk_id, document or ""
+
+    try:
+        return lexical.ensure(
+            directory, selection["path"], selection["name"],
+            selection.get("tenant") or DEFAULT_TENANT, selection.get("database") or DEFAULT_DATABASE,
+            catalog=lambda: _open_catalog(selection), lock=lambda: store_lock(selection["path"]),
+            native=lambda: _open_selection(selection), fallback_rows=fallback_rows,
+            max_chunk_bytes=MAX_CHUNK_BYTES, max_index_bytes=MAX_INDEX_BYTES, layout_key=scope,
+        )
+    except lexical.LexicalIndexError as error:
+        problem = _lexical_error(error, selection)
+        if problem is None:
+            return None
+        raise problem from error
+
+
+def _capture_once(selection, embedding_model, options, stamp):
+    """One lock hold: native open, guards, revision, candidates, hydration and a closing revision check."""
     with store_lock(selection["path"]):
         collection = _open_selection(selection)
-        if (
-            not _check_selection(collection, selection.get("expected_id"), embedding_model)
-            or collection.count() == 0
-        ):
+        compatible = _check_selection(collection, selection.get("expected_id"), embedding_model)
+        if stamp is None:
+            if not compatible or collection.count() == 0:
+                return []
+            return capture(collection, **options)
+        # Emptiness is decided natively, never from the catalog alone.
+        if not compatible:
             return []
-        return capture(collection, **options)
+        if stamp.revision[0] == 0:
+            if collection.count():
+                lexical.reject(stamp.path.parent, NO_CATALOG, _lexical_scope(selection)[1])
+                lexical.discard(stamp.path)
+                return capture(collection, **options)
+            return []
+        try:
+            with _open_catalog(selection) as catalog:
+                if not lexical.current(stamp, catalog):
+                    return _RETRY
+                index = lexical.LexicalIndex.open(stamp.path)
+                mismatch = False
+                try:
+                    try:
+                        rows = capture(collection, persistent=index, catalog=catalog, **options)
+                    except _CandidateUnavailable:
+                        # A native writer may delete a candidate after ranks
+                        # were computed.  Retry only when the existing closing
+                        # coherency check proves that race; other capture
+                        # errors remain deterministic.
+                        if not lexical.current(stamp, catalog):
+                            return _RETRY
+                        raise
+                    except _HydratedDocumentMismatch:
+                        # A stable disagreement means direct catalog reads are
+                        # not trustworthy for this layout.  If the source
+                        # moved during hydration, retry the snapshot without
+                        # rejecting a layout that may still be valid.
+                        if not lexical.current(stamp, catalog):
+                            return _RETRY
+                        mismatch = True
+                finally:
+                    index.close()
+                if mismatch:
+                    # The hydrated native text is the evidence. The index is not.
+                    lexical.reject(stamp.path.parent, NO_DIRECT_READ, _lexical_scope(selection)[1])
+                    lexical.discard(stamp.path)
+                    return _RETRY
+                if not lexical.current(stamp, catalog):
+                    return _RETRY
+                return rows
+        except lexical.LexicalIndexError as error:
+            if error.reason == "corrupt":
+                lexical.discard(stamp.path)
+                return _RETRY
+            problem = _lexical_error(error, selection)
+            raise (problem or RetrievalError("The Chroma lexical index could not be created or read.")) from error
 
 
 def _run_operation(operation, selection, **arguments):
@@ -555,7 +807,10 @@ def _search_persistent(selection, query, embedding_model, embed, options):
     if options.get("vector_weight", 0) > 0:
         if embedding_model is None:
             raise EmbeddingContractError("A valid embedding_model is required.")
-        current_id = _run_operation("inspect", selection, embedding_model=embedding_model)
+        current_id = _inspect(
+            selection, embedding_model,
+            native=lambda: _run_operation("inspect", selection, embedding_model=embedding_model),
+        )
         if current_id is None:
             return []
         selection = {**selection, "expected_id": current_id}
@@ -657,7 +912,7 @@ def _filtered_vector_hits(collection, embedding, ids, deadline):
         batch = ids[offset:offset + 32]
         page = collection.get(ids=batch, include=["embeddings"])
         if len(page["ids"]) != len(batch) or set(page["ids"]) != set(batch):
-            raise RetrievalError("Chroma returned incomplete embeddings for filtered evidence.")
+            raise _CandidateUnavailable("Chroma returned incomplete embeddings for filtered evidence.")
         vectors = np.asarray(page["embeddings"], dtype=np.float64)
         if vectors.shape != (len(batch), len(query)) or not np.isfinite(vectors).all():
             raise RetrievalError("The stored Chroma vectors do not match the query dimension.")
@@ -697,12 +952,19 @@ def _pages(collection, where, deadline):
         offset += len(ids)
 
 
-def _candidate_ranks(collection, query, embedding, window, lexical_weight, where, filter_text, deadline):
+def _candidate_ranks(
+    collection, query, embedding, window, lexical_weight, where, filter_text, deadline,
+    persistent=None, catalog=None,
+):
     match = _fts_query(query) if lexical_weight > 0 else ""
     filtered = bool(filter_text) or where is not None
     vectors = {}
     if embedding is not None and not filtered:
         vectors = _vector_hits(collection, embedding, window)
+    if persistent is not None:
+        return _indexed_candidates(
+            collection, persistent, catalog, match, embedding, window, where, filter_text, deadline, vectors,
+        )
     with _lexical_index(bool(match)) as index:
         if (filtered and embedding is not None) or index is not None:
             for page in _pages(collection, where, deadline):
@@ -735,7 +997,81 @@ def _candidate_ranks(collection, query, embedding, window, lexical_weight, where
     return vectors, lexical
 
 
-def _hydrate(collection, vectors, lexical, include_embeddings, deadline):
+def _where_ids(collection, where, total, deadline):
+    """Enumerate the IDs a metadata predicate admits, through Chroma's own where evaluation."""
+    if total <= WHERE_UNPAGED_ROWS:
+        _check_time(deadline)
+        return collection.get(where=where, include=[])["ids"]
+
+    def paged():
+        offset = 0
+        while True:
+            _check_time(deadline)
+            page = collection.get(limit=PAGE_SIZE * 16, offset=offset, where=where, include=[])
+            yield from page["ids"]
+            if len(page["ids"]) < PAGE_SIZE * 16:
+                return
+            offset += len(page["ids"])
+    return paged()
+
+
+def _native_file_names(collection, where, deadline):
+    """Read the native ``file_name`` metadata value of every record the predicate admits."""
+    names, offset = {}, 0
+    while True:
+        _check_time(deadline)
+        page = collection.get(limit=PAGE_SIZE, offset=offset, where=where, include=["metadatas"])
+        names.update(zip(page["ids"], [(meta or {}).get("file_name") for meta in page["metadatas"]], strict=True))
+        if len(page["ids"]) < PAGE_SIZE:
+            return names
+        offset += len(page["ids"])
+
+
+def _indexed_candidates(collection, persistent, catalog, match, embedding, window, where, filter_text, deadline, vectors):
+    """Read the lexical leg from the persistent index with the reference's filtered scope."""
+    if not (filter_text or where is not None):
+        if match and persistent.oversized:
+            raise RetrievalError("A Chroma chunk exceeds the lexical text limit.")
+        return vectors, (persistent.search(match, window) if match else {})
+    where_ids = None
+    if where is not None:
+        where_ids = set(_where_ids(collection, where, persistent.count, deadline))
+        if not where_ids:
+            return vectors, {}
+    file_names = None
+    if filter_text:
+        if catalog is not None:
+            try:
+                file_names = catalog.file_names(str(collection.id))
+            except lexical.LexicalIndexError:
+                file_names = None
+        if file_names is None:
+            file_names = _native_file_names(collection, where, deadline)
+    # The reference refuses an oversized chunk while it indexes the eligible scope.
+    eligible_ids = list(lexical.eligible(
+        persistent, filter_text, file_names, where_ids, matches_filter, MAX_CHUNK_BYTES if match else None,
+    ))
+    if embedding is not None and eligible_ids:
+        if len(set(eligible_ids)) != len(eligible_ids):
+            raise RetrievalError("Chroma returned a duplicate eligible chunk ID.")
+        vectors.update(_filtered_vector_hits(collection, embedding, eligible_ids, deadline))
+        vectors = {key: vectors[key] for key in _ordered_distances(vectors)[:window]}
+    ranks = {}
+    if match and eligible_ids:
+        # BM25 statistics stay inside the eligible scope, as in the reference.
+        with _lexical_index(True) as request_index:
+            request_index.executemany("INSERT INTO seen VALUES (?)", ((key,) for key in eligible_ids))
+            request_index.executemany("INSERT INTO evidence VALUES (?, ?)", persistent.documents(eligible_ids))
+            ranks = {
+                key: -score for key, score in request_index.execute(
+                    "SELECT chunk_id, bm25(evidence) AS score FROM evidence "
+                    "WHERE evidence MATCH ? ORDER BY score, chunk_id LIMIT ?", (match, window),
+                )
+            }
+    return vectors, ranks
+
+
+def _hydrate(collection, vectors, lexical, include_embeddings, deadline, persistent=None):
     requested = list(dict.fromkeys([*vectors, *lexical]))
     collection_id = str(collection.id)
     evidence = {}
@@ -757,7 +1093,7 @@ def _hydrate(collection, vectors, lexical, include_embeddings, deadline):
                 values["ids"], values["documents"], values["metadatas"], embeddings, strict=True
             ):
                 if key in evidence or key not in group:
-                    raise RetrievalError("Chroma returned unexpected evidence IDs.")
+                    raise _CandidateUnavailable("Chroma returned unexpected evidence IDs.")
                 doc, meta = doc or "", meta or {}
                 remaining -= _evidence_bytes(key, doc, meta)
                 if vector is not None:
@@ -772,8 +1108,23 @@ def _hydrate(collection, vectors, lexical, include_embeddings, deadline):
                     evidence[key]["embedding"] = list(map(float, vector))
                 if key in lexical:
                     evidence[key]["bm25_score"] = lexical[key]
+            if persistent is not None:
+                native_documents = {
+                    key: evidence[key]["document"] for key in values["ids"]
+                }
+                seen = set()
+                for key, indexed_document in persistent.documents(native_documents):
+                    if key not in native_documents or native_documents[key] != indexed_document:
+                        raise _HydratedDocumentMismatch(
+                            "The persistent lexical index disagrees with Chroma documents."
+                        )
+                    seen.add(key)
+                if seen != set(native_documents):
+                    raise _HydratedDocumentMismatch(
+                        "The persistent lexical index is missing a hydrated Chroma document."
+                    )
     if len(evidence) != len(requested):
-        raise RetrievalError("Chroma returned incomplete evidence for the captured candidate IDs.")
+        raise _CandidateUnavailable("Chroma returned incomplete evidence for the captured candidate IDs.")
     _check_time(deadline)
     return evidence
 
@@ -865,9 +1216,15 @@ def _select(ranked, top_k, additional, diversity, deadline):
 def capture(
     collection, query, *, embedding=None, vector_weight=0, lexical_weight=1, where=None,
     filter_text="", top_k=5, additional=0, diversity=0.5, keyword_weight=0,
-    phrase_weight=0, words=(), phrase="", exact_window=False,
+    phrase_weight=0, words=(), phrase="", exact_window=False, persistent=None, catalog=None,
 ):
-    """Capture and rank one collection snapshot under the caller's store lock."""
+    """Capture and rank one collection snapshot under the caller's store lock.
+
+    Without ``persistent`` a request-scoped index is built for this capture.
+    That path is the reference for every caller that injects a collection.
+    With ``persistent`` only candidate retrieval changes: the lexical leg
+    reads the persistent index and ``catalog`` supplies file names for a filter.
+    """
     if top_k <= 0 or top_k + additional > 1000 or additional < 0:
         raise RetrievalError("The requested Chroma candidate limit is outside 1–1,000.")
     if not 0 <= diversity <= 1:
@@ -882,9 +1239,9 @@ def capture(
     window = top_k if exact_window else max(50, top_k + additional)
     vectors, lexical = _candidate_ranks(
         collection, query, embedding, window, lexical_weight, where,
-        filter_text.strip().casefold(), deadline,
+        filter_text.strip().casefold(), deadline, persistent, catalog,
     )
-    evidence = _hydrate(collection, vectors, lexical, bool(additional), deadline)
+    evidence = _hydrate(collection, vectors, lexical, bool(additional), deadline, persistent=persistent)
     ranked = fuse_candidates(
         (evidence[key] for key in _ordered_distances(vectors)),
         (evidence[key] for key in lexical),

@@ -5,6 +5,13 @@ import json
 import pytest
 
 
+@pytest.fixture(autouse=True)
+def private_state_directory(tmp_path, monkeypatch):
+    """Keep lock files and derived lexical indexes out of the account profile."""
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "state"))
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+
+
 @pytest.fixture
 def synthetic_provider_admission(monkeypatch):
     """Give legacy transport/validator fixtures a known synthetic capacity."""
