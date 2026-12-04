@@ -22,7 +22,7 @@ Existing CLI commands, environment options, vault fields, CSV shape, stored row 
 
 Use the native Chroma API for versioned owned records. Reuse the installed Beautiful Soup and semantic-text-splitter, and lock pypdf and python-docx in the ingest extra for page and document-body extraction. A file inventory is the authority for reconciliation. An explicit invocation provides a complete scan and works after downtime. The CSV importer, atomic legacy vault writer and existing HTML monitor retain their commands and data semantics for prior users. The new ingestion route owns its own chunks. Without positive ownership evidence it does not migrate or delete existing legacy rows.
 
-Keep parsing and splitting independent of storage and embedding. Put the source scan and text extraction in `ingest_documents.py`. Put the CLI, filesystem-to-collection reconciliation and recovery in `chroma_ingest.py`. Put the small reader fence at the maintained store lock in `chroma_hybrid_retrieval.py`. Reuse the native operation isolation and #7/#11 checks for store identity and writer admission. Keep the #90 update path driven by Chroma's revision. The importer neither writes nor deletes the lexical index.
+Keep parsing and splitting independent of storage and embedding. Put the source scan and text extraction in `ingest_documents.py`. Put the CLI, filesystem-to-collection reconciliation and recovery in `chroma_ingest.py`. Put the recovery record in `chroma_ingest_state.py` and the reader fence in the existing `chroma_hybrid_retrieval.store_lock`. Reuse the native operation isolation and #7/#11 checks for store identity and writer admission. Keep the #90 update path driven by Chroma's revision. The importer neither writes nor deletes the lexical index.
 
 ### Command and resource limits
 
@@ -39,18 +39,45 @@ Keep parsing and splitting independent of storage and embedding. Put the source 
 - Skip unchanged source bytes and parser/chunker versions without re-embedding or mutating Chroma. Invalid encoding, unsupported protected PDF, malformed data, empty parsed text, partial scan or an unstable read cannot supersede healthy chunks. Cap source bytes, normalized output, per-source chunks and embedding batches. Record warnings as bounded codes or counts in normal output.
 - Retain the existing `file_name` and `modification_time` fields. Additional ingestion metadata uses namespaced keys and supported Chroma scalar types. Embeddings remain vectors generated separately through the existing local-model contract. Avoid logging content, document identifiers, paths and provider error bodies.
 
+Offline module interface: `scan_sources(root, includes=(), excludes=())`
+returns a stable inventory of `SourceFile` values with root scope, relative
+path, file identity, modification time, raw SHA-256 and pipeline stamps. Each
+successfully discovered path remains in the inventory even when fingerprinting
+fails, so failure cannot imply absence. `prepare_source(source, source_id)`
+reopens the explicit file, verifies its fingerprint, and returns versioned
+chunks with text and locators. Invalid files produce a bounded error.
+For source and chunk versions, use SHA-256 of compact UTF-8 JSON arrays with
+fixed field order. Preserve `file_name` as the original absolute source
+locator for the existing client field and store the component's relative
+locator in namespaced metadata. In aggregate diagnostics report only counts
+and static error codes.
+
 ### Reconciliation and recovery
 
-- Inspect owned records using exact scope and verify ownership again at mutation time. Refuse ID collisions and collection or store identity changes before writing. Replace one source at a time by upserting prepared deterministic IDs, then deleting only verified superseded IDs. Default to retaining missing sources, with explicit pruning only after a complete scan and only for the current root's owned, in-scope IDs. Excluded paths cannot become deletion candidates. A preview reports planned counts without changing source, Chroma or lexical state.
-- Use the established private local application-state location and existing per-store lock. Publish an atomically replaced recovery record containing the target identity and replayable operations before the first native mutation. Flush the file before publication. Replays verify store/collection identity and exact owned IDs and can complete after interruption even if bytes on disk changed. Keep at most one incomplete source per store. Remove the record only after native verification of the final source state. If recovery is impossible, fail closed and retain the record.
-- The shared store lock checks for incomplete ingestion after acquiring the lock. The explicit recovery path can bypass that check under the same lock. Readers and other maintained writers must fail cleanly while a journal is pending. Never hold the lock during filesystem traversal, parsing or embedding. Native writes and observations use a fresh process at the guarded boundary. Journal deletion is separate from deleting the derived index.
-- Upsert, rename, supersession and prune should be observable by the next maintained search through the existing #90 revision mechanism. Mere preparation and unchanged runs do not invalidate the index. Keep the existing cache schema, retrieval limits, ranking and fallbacks.
+- Inspect owned records using exact scope and verify ownership again at mutation time. Refuse ID collisions and collection or store identity changes before writing. Replace one source at a time by upserting prepared deterministic IDs, then deleting only verified superseded IDs. Default to retaining missing sources, with explicit pruning only after a complete scan and only for the current root's owned, in-scope IDs. Check that each candidate remains absent just before preparing its delete. Excluded paths cannot become deletion candidates. A preview reports planned counts without changing source, Chroma or lexical state.
+- Use a private SQLite recovery file per canonical store in the established application-state directory. SQLite is used only for the pending record. Chroma owns all live source metadata. Commit the exact target identity, expected preconditions, IDs, documents, metadata, vectors and delete IDs before the first native write. Use a rollback journal with `synchronous=EXTRA` and `secure_delete=ON`; a malformed state file fails closed. Keep at most one incomplete source per store. Recover without source files or the provider, and clear the row only after verifying the expected final native state. Treat ordinary filesystem deletion and SQLite secure deletion as local retention controls without promising secure erasure.
+- The shared store lock checks for incomplete ingestion after acquiring the lock. Put lexical scope and its fallback marker behind the fence. Move derived directory/manifest setup into the first existing `lexical.ensure` lock hold. Keep FTS population outside that lock and retain the revision recheck before publication. The explicit recovery path can bypass that check under the same lock. Readers and other maintained writers must fail cleanly while a journal is pending. Never hold the lock during filesystem traversal, parsing or embedding. Native inventory, apply and recover reuse the subprocess protocol in `chroma_hybrid_retrieval._run_operation` and get a fresh client under the store lock. Apply compares the source's exact preflight ownership and version to current native records, verifies all proposed IDs are absent or owned as expected, and checks the collection UUID, underlying database identity, model label and vector dimensions. Replay accepts the expected pre-write or already-applied state only. A conflicting record blocks recovery without touching foreign rows. Journal deletion is separate from deleting the derived index.
+- Publication gives atomic visibility to cooperating same-account maintained readers. External Chroma programs and differing application-state roots do not share that boundary. The unreferenced `GUI_workers.ChromaDBSearchWorker` has no maintained caller. Keep its injected-object test path and reject persistent handles before its direct query to avoid a bypass. Upsert, rename, supersession and prune must be observable by the next maintained search through the existing #90 revision mechanism. Mere preparation and unchanged runs do not invalidate the index. Keep the existing cache schema, retrieval limits, ranking and fallbacks.
+
+## Review decisions
+
+The independent public architecture review validated native metadata-only
+rename behavior and flagged stale plans, ID collisions, false deletion,
+journal privacy and recovery when the provider is offline. This packet
+requires exact replay data, one durable pending record, source and collection
+preconditions, read fencing, and complete in-scope discovery before deletion.
+The independent caller review also identified lexical setup before its first lock and the dormant direct-query worker; the fence applies to both. Retain the established exact model-label guard and check local installation;
+historical collections do not attest to the digest of the model that created
+their old vectors. Verify the current provider and dimensions while leaving
+that historical limitation visible. A new persistent ownership index would
+compete with the native source metadata and adds no needed transaction
+boundary.
 
 ## Verification and commit boundaries
 
 1. Commit failing regressions for source identity and offline parsing, lifecycle and actual CLI, interrupted replay and reader fencing. Record the initial failure and exact command. Use only synthetic fixture bytes, embeddings, private state and Chroma stores.
 2. Implement the offline source scan and bounded adapters with recorded parser versions. Add only parser dependencies to the existing locked ingest profile. Implement the guarded native reconciliation and document the supported command, ownership, failure/recovery and rollback procedure.
-3. Run `uv run --no-sync python -m pytest tests/test_chroma_ingest.py tests/test_ingest_documents.py -q`. Cover unchanged hashes, offline no database writes, Unicode and malformed inputs, PDF pages, duplicate same-hash sources, ambiguous and unique renames, path reuse, source/parser/chunker identity changes, incomplete scan, embedding/parse failure, ownership checks, interruption before and between native calls, journal replay, and changed/recreated collection refusal.
+3. Run `uv run --no-sync python -m pytest tests/test_chroma_ingest.py tests/test_ingest_documents.py -q`. Cover unchanged hashes, offline no database writes, Unicode and malformed inputs, PDF pages, duplicate same-hash sources, ambiguous and unique renames, path reuse, source/parser/chunker identity changes, incomplete scan, embedding/parse failure, ownership checks, interruption before and between native calls, journal replay, competing writers, foreign-ID collisions, disk or journal failure, process termination between native calls, recovery after source removal, and changed/recreated collection refusal.
 4. Under `tests/egress_guard` run `uv run --no-sync python -m pytest tests -q`. Compare indexed and request-scoped ranking after insert, rename, update and prune. Compare store revision and cache reuse on the no-op path. Verify mixed owned/unowned records and #7/#11 entrypoint and concurrency behavior. Run `uv pip check`, compile edited modules and run the #90 synthetic benchmark at 25,601 rows. Include a bounded ingestion timing sample.
 5. Independently review and verify the exact implementation head, including the locked Windows and Ubuntu setup jobs. Record the maintained implementation merge, tested head, failure/replay receipt, performance and residual limits in this packet and the canonical ledger. Keep the original migration work open if its immutable handoffs remain pending.
 
