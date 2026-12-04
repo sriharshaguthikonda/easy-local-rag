@@ -5,9 +5,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-import chromadb
 import pytest
-from chromadb.config import Settings
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -48,12 +46,27 @@ def _run_cli(tmp_path, *args):
     )
 
 
-def _create_labelled_store(path, collection="fixture"):
-    client = chromadb.PersistentClient(
-        path=str(path), settings=Settings(anonymized_telemetry=False)
+def _create_labelled_store(path, collection="fixture", *, seed_legacy=False):
+    script = """
+import sys
+import chromadb
+from chromadb.config import Settings
+
+path, name, model, seed_legacy = sys.argv[1:]
+client = chromadb.PersistentClient(path=path, settings=Settings(anonymized_telemetry=False))
+client.create_collection(name, embedding_function=None, metadata={"embedding_model": model})
+if seed_legacy == "1":
+    client.get_collection(name, embedding_function=None).add(
+        ids=["legacy-id"], documents=["legacy fixture"], embeddings=[[1.0, 0.0]],
+        metadatas=[{"file_name": "legacy.txt", "modification_time": 1.0}],
     )
-    client.create_collection(
-        collection, embedding_function=None, metadata={"embedding_model": MODEL}
+"""
+    subprocess.run(
+        [sys.executable, "-c", script, str(path), collection, MODEL, "1" if seed_legacy else "0"],
+        cwd=ROOT,
+        check=True,
+        capture_output=True,
+        timeout=90,
     )
 
 
@@ -118,10 +131,7 @@ def test_scan_and_dry_run_cli_are_json_and_provider_free(tmp_path):
     assert dry_result["added"] >= 2
     assert dry_result["errors"] == 0
 
-    client = chromadb.PersistentClient(
-        path=str(store), settings=Settings(anonymized_telemetry=False)
-    )
-    assert client.get_collection("fixture", embedding_function=None).count() == 0
+    assert _native_rows(store)["ids"] == []
 
 
 def test_cli_does_not_echo_invalid_input_or_arguments(tmp_path):
@@ -422,12 +432,7 @@ def test_empty_root_prunes_only_owned_rows_and_respects_scope(tmp_path):
     root.mkdir()
     source = root / "article.txt"
     source.write_text("owned source fixture", encoding="utf-8")
-    _create_labelled_store(store)
-    client = chromadb.PersistentClient(path=str(store), settings=Settings(anonymized_telemetry=False))
-    client.get_collection("fixture", embedding_function=None).add(
-        ids=["legacy-id"], documents=["legacy fixture"], embeddings=[[1.0, 0.0]],
-        metadatas=[{"file_name": "legacy.txt", "modification_time": 1.0}],
-    )
+    _create_labelled_store(store, seed_legacy=True)
     sync(root, store, "fixture", MODEL, embed=lambda _: [0.0, 1.0])
     before = _native_rows(store)
     assert len(before["ids"]) == 2
