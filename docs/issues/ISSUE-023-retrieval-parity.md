@@ -10,6 +10,14 @@ Parent epic: [#17](https://github.com/sriharshaguthikonda/easy-local-rag/issues/
 
 Labels: `priority:P0`, `type:todo`
 
+## Maintained Chroma evaluation
+
+The owner authorized a separate maintained-Chroma retrieval evaluation slice
+on 2026-12-05. It follows the [implementation packet](../superpowers/plans/2026-12-05-issue-023-chroma-retrieval-evaluation-implementation.md).
+It compares the maintained lexical, vector and hybrid paths using versioned
+relevance judgments, with a repeatable local baseline and per-query evidence.
+The remaining sections govern the historical PostgreSQL migration gate.
+
 ## Goal
 
 Prove, with a versioned query set and reproducible reports, that the PostgreSQL

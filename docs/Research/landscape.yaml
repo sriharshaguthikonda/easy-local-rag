@@ -297,3 +297,54 @@ issue_020_maintained_chroma:
     verified: documentation
     recheck_after: 2027-03-04
     decision: Recheck for layout-sensitive documents or OCR. Specialized parsers cover the initial text formats with a smaller runtime and offline setup.
+
+# Issue #23 retrieval relevance evaluation
+# GitHub repository, code, issues and PR queries, public research, package
+# metadata and HN discovery found scorers, index pipelines, corpora and
+# judgment workbenches. Alternate terms included judged@k, incomplete
+# judgments, pool construction, human search grading and rank evaluation.
+# Verified URLs below returned HTTP 200. One browser repository probe failed
+# and was discarded. The official PyTerrier experiments documentation passed.
+# Decision: reuse SciFact judgments and ir_measures. Add only a maintained
+# Chroma adapter, fixtures, and reproducible run reporting.
+issue_023_evaluation:
+  - name: ir_measures
+    url: https://raw.githubusercontent.com/terrierteam/ir_measures/main/ir_measures/providers/base.py
+    verified: live
+    recheck_after: 2027-06-05
+    decision: Reuse. The provider iterates per-query metrics and supplies missing query scores. Version 0.4.3 executed on Windows with nDCG, RR, Recall, Precision and Judged matching a hand-calculated three-rank probe.
+  - name: NIST trec_eval
+    url: https://raw.githubusercontent.com/usnistgov/trec_eval/main/m_ndcg.c
+    verified: source
+    recheck_after: 2027-06-05
+    decision: Reuse metric semantics through ir_measures. The implementation uses relevance grade as the default gain and discounts by log base two. Direct use would add a separate native CLI.
+  - name: BEIR
+    url: https://raw.githubusercontent.com/beir-cellar/beir/main/beir/retrieval/evaluation.py
+    verified: source
+    recheck_after: 2027-06-05
+    decision: Reuse its SciFact distribution and input shape. Its evaluation code wraps pytrec_eval and optionally removes hits whose IDs match query IDs. The full retrieval wrapper adds another model stack without routing to maintained Chroma.
+  - name: SciFact
+    url: https://aclanthology.org/2020.emnlp-main.609/
+    verified: live
+    recheck_after: 2027-06-05
+    decision: Reuse expert judgments for an independent scientific evidence workload. The BEIR archive downloaded and extracted on this host. Keep upstream text outside git.
+  - name: ranx
+    url: https://github.com/AmenRa/ranx
+    verified: metadata
+    recheck_after: 2027-06-05
+    decision: Ranking metrics, comparison and fusion are relevant. Defer the additional vectorized runtime because ir_measures already covers the required scoring and judgment coverage.
+  - name: PyTerrier
+    url: https://pyterrier.readthedocs.io/en/latest/experiments.html
+    verified: documentation
+    recheck_after: 2027-06-05
+    decision: Experiment pipelines offer broader retrieval orchestration and already use ir_measures. The maintained Chroma capture does not require a second retrieval framework.
+  - name: judgepool
+    url: https://github.com/LeeGyeongPil/judgepool
+    verified: metadata
+    recheck_after: 2027-06-05
+    decision: Consider its blind-pool workflow for future human assessment. The fixed fixture and upstream qrels do not need a separate browser application.
+  - name: Quepid
+    url: https://github.com/o19s/quepid
+    verified: metadata
+    recheck_after: 2027-06-05
+    decision: Consider for multiple assessors. The application depends on a relevance workbench deployment outside the scope of the local runner.
