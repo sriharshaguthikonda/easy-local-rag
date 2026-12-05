@@ -20,14 +20,29 @@ def reader_error_message(error):
     return f"{error.code}: {error}"
 
 
+def search_evidence(collection, query, limit=5, *, where=None, embedding_model=None, embed=None):
+    """Return guarded retrieval rows using lexical or opt-in hybrid ranking."""
+    lexical = embedding_model is None and embed is None
+    if not lexical and (not embedding_model or not callable(embed)):
+        from embedding_contract import EmbeddingContractError
+
+        raise EmbeddingContractError("Hybrid retrieval requires a model and an embedder.")
+
+    from chroma_hybrid_retrieval import search_collection
+
+    if lexical:
+        return search_collection(collection, query, top_k=limit, where=where)
+    return search_collection(
+        collection, query, top_k=limit, where=where, lexical_weight=1, vector_weight=1,
+        embedding_model=embedding_model, embed=embed,
+    )
+
+
 def search_documents(collection, query, limit=5, *, where=None):
     """Rank stored document text by lexical relevance without a model call."""
     if limit <= 0 or not re.search(r"[^\W_]", query):
         return []
-
-    from chroma_hybrid_retrieval import search_collection
-
-    rows = search_collection(collection, query, top_k=limit, where=where)
+    rows = search_evidence(collection, query, limit=limit, where=where)
     return [
         {
             "id": row["chunk_id"],

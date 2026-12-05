@@ -46,6 +46,8 @@ an explicit Chroma directory/collection selection; Streamlit starts on
   **Search Only** for provider-free retrieval.
 - `streamlit_app.py` — Streamlit client; starts in **Offline search**. Choose a
   configured provider explicitly to use its catalogue or generate answers.
+- `rag_mcp.py --store DIR --collection NAME` — stdio MCP evidence server with a
+  single read-only tool for local Chroma retrieval. See [evidence MCP](docs/mcp-evidence.md).
 - `chroma_ingest.py` scans and reconciles a document folder with an existing
   collection. See [document sync](docs/setup.md#deterministic-document-sync).
 - `Text_embeddings_to_chromadb_python.py CSV` — provenance-checked CSV writer.

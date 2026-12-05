@@ -55,11 +55,12 @@ jobs:
       - name: Check isolated runtime profiles
         run: |
           $profiles = @{
-            base = 'import groq_lama_chromadb_RAG_ETTS, streamlit_groq_lama_chromadb_RAG_ETTS; assert all(find_spec(p) is None for p in ("streamlit", "PyQt5", "watchdog"))'
+            base = 'import groq_lama_chromadb_RAG_ETTS, streamlit_groq_lama_chromadb_RAG_ETTS; assert all(find_spec(p) is None for p in ("streamlit", "PyQt5", "watchdog", "mcp"))'
             streamlit = 'import streamlit_app, pandas, plotly.express, wordcloud'
             desktop = 'from PyQt5.QtWidgets import QApplication; import rag_gui; app = QApplication([])'
             ingest = 'import chroma_ingest, ingest_documents, pypdf, docx, Text_embeddings_to_chromadb_python, monitor_file_changes_update_chromaDB, Semantic_chunking, Vault_json_creation_from_HTMLs'
             evaluation = 'import chroma_ingest, retrieval_evaluation, ir_measures, semantic_text_splitter'
+            mcp = 'import rag_mcp'
           }
           foreach ($profile in $profiles.Keys) {
             $env:UV_PROJECT_ENVIRONMENT = Join-Path $env:RUNNER_TEMP "easy-rag-$profile"
@@ -77,7 +78,7 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           uv run --no-sync python -c 'import sqlite3; conn = sqlite3.connect(":memory:"); conn.execute("CREATE VIRTUAL TABLE probe USING fts5(text)"); print(sqlite3.sqlite_version)'
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          uv run --no-sync python -m py_compile streamlit_app.py rag_gui.py GUI_direct_search.py groq_lama_chromadb_RAG_ETTS.py streamlit_groq_lama_chromadb_RAG_ETTS.py Text_embeddings_to_chromadb_python.py monitor_file_changes_update_chromaDB.py Vault_json_creation_from_HTMLs.py
+          uv run --no-sync python -m py_compile streamlit_app.py rag_gui.py GUI_direct_search.py groq_lama_chromadb_RAG_ETTS.py streamlit_groq_lama_chromadb_RAG_ETTS.py Text_embeddings_to_chromadb_python.py monitor_file_changes_update_chromaDB.py Vault_json_creation_from_HTMLs.py rag_mcp.py offline_search.py
       - name: Start the Qt client on a virtual X11 display
         if: runner.os == 'Linux'
         run: |
