@@ -32,9 +32,15 @@ contracts. No production store access or generation is needed.
   corpus and select 48 eligible queries by the first 48 SHA-256 digests of
   UTF-8 query IDs in lexical digest order. Eligibility requires positive test
   qrels. Expose full test evaluation as an option. Record the archive checksum,
-  frozen input fingerprints, selection and qrel coverage. One abstract/title
-  pair is one indexed item and relevance unit. Public results cover scientific
-  evidence retrieval with sparse author judgments. The 48-query sample
+  frozen input fingerprints, selection and qrel coverage. The abstract is
+  the unit judged. A pre-scoring loopback probe found that some full abstracts
+  exceed the installed model's input capacity. Use the maintained ingestion
+  splitter (1,200 characters, 100 overlap, trim disabled) on the stripped
+  title, blank line and abstract. Keep nonblank chunks and the full document
+  set. Score each source at its first native chunk rank. Later chunks from
+  that source consume rank positions and receive zero additional gain.
+  Public results cover scientific evidence retrieval with sparse author
+  judgments. The 48-query sample
   supports exploratory comparisons and cannot establish a general winner.
 - The fixture and public benchmark remain separate. Custom inputs use the
   same explicit bundle protocol and remain local. Grade complete local pairs
