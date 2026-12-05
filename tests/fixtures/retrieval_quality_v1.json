@@ -1,0 +1,468 @@
+{
+  "version": 1,
+  "documents": [
+    {
+      "id": "D1",
+      "source": "S1",
+      "path": "ops/inventory/field-kit.md",
+      "text": "The field-kit inventory is stored in ops/inventory/field-kit.md. Count 12 lantern cells and one hand lens."
+    },
+    {
+      "id": "D2",
+      "source": "S2",
+      "path": "workshop/terms.md",
+      "text": "Kerf is the width of material removed by a cut. Use the measured kerf only for layout estimates."
+    },
+    {
+      "id": "D3",
+      "source": "S3",
+      "path": "facilities/cafe-wifi.md",
+      "text": "Cafeteria Wi-Fi: open the Guest Landing page, choose Cafe Visitor, then accept the daily use notice. This is a login flow, not a credential record."
+    },
+    {
+      "id": "D4",
+      "source": "S4",
+      "path": "facilities/wifi-faq.md",
+      "text": "Do not place network passwords in shared notes. Visitors who cannot reach the landing page should ask the reception desk for assistance."
+    },
+    {
+      "id": "D5",
+      "source": "S5",
+      "path": "product/current/widget-spec.md",
+      "text": "Widget specification 1.8 is current. The status chip is slate, its timeout is 45 seconds, and the review date is 2026-10-01."
+    },
+    {
+      "id": "D6",
+      "source": "S6",
+      "path": "product/archive/widget-spec-1.6.md",
+      "text": "Obsolete Widget specification 1.6 used an amber status chip and a 30 second timeout. Replaced by 1.8."
+    },
+    {
+      "id": "D7",
+      "source": "S7",
+      "path": "workshop/printer-toner.md",
+      "text": "After replacing the cyan toner cartridge, run the printer's built-in color calibration once. Record only that calibration completed."
+    },
+    {
+      "id": "D8",
+      "source": "S8",
+      "path": "workshop/printer-checklist.md",
+      "text": "For a color drift report, inspect paper stock first, then run color calibration. Toner replacement is not required for every drift report."
+    },
+    {
+      "id": "D9",
+      "source": "S9",
+      "path": "projects/antenna/review-draft.md",
+      "text": "The antenna review is pending. The approving role has not been assigned; leave the approver field blank until the project lead names one."
+    },
+    {
+      "id": "D10",
+      "source": "S10",
+      "path": "projects/antenna/overview.md",
+      "text": "The antenna study compares three fictional ceramic shapes in a simulation notebook. It contains no approval roster."
+    },
+    {
+      "id": "D11",
+      "source": "S11",
+      "path": "ops/meeting-cadence.md",
+      "text": "The Tuesday inventory sync begins at 10:15 local time and lasts 20 minutes. It is a planning meeting, not an incident call."
+    },
+    {
+      "id": "D12",
+      "source": "S12",
+      "path": "docs/folder-map.md",
+      "text": "Draft runbooks belong under docs/runbooks/drafts; approved runbooks belong under docs/runbooks/published."
+    },
+    {
+      "id": "D13",
+      "source": "S13",
+      "path": "ops/glossary.md",
+      "text": "A red tag marks a blocked task. A blue tag marks a task waiting for a scheduled review."
+    },
+    {
+      "id": "D14",
+      "source": "S14",
+      "path": "product/ui/copy.md",
+      "text": "Use the button label 'Save note' for a local draft. Do not use 'Publish' because this application has no publishing action."
+    },
+    {
+      "id": "D15",
+      "source": "S15",
+      "path": "literature/frostberry-observations.md",
+      "text": "In a fictional frostberry survey, samples exposed to shade retained more surface dew at dawn than samples in direct sun. This was an observation, not a treatment recommendation."
+    },
+    {
+      "id": "D16",
+      "source": "S16",
+      "path": "literature/microscope-notes.md",
+      "text": "A bench microscopy note reports that blue filter images had lower apparent glare than unfiltered images. The small sample does not establish a general effect."
+    },
+    {
+      "id": "D17",
+      "source": "S17",
+      "path": "plans/current/launch-window.md",
+      "text": "Current launch-window note: rehearsal is Thursday, the observation window is Friday, and the retrospective is Monday."
+    },
+    {
+      "id": "D18",
+      "source": "S18",
+      "path": "plans/archive/launch-window-copy.md",
+      "text": "Old copied launch-window note: rehearsal is Wednesday, observation is Thursday, retrospective is Friday. Superseded by the current plan."
+    },
+    {
+      "id": "D19",
+      "source": "S19",
+      "path": "status/launch-log.md",
+      "text": "Rehearsal task R-14 is complete. The Friday observation window remains scheduled and has no reported blockers."
+    },
+    {
+      "id": "D20",
+      "source": "S19",
+      "path": "status/launch-log.md",
+      "text": "Change log: the observation window moved from Thursday to Friday when the current launch-window note was approved."
+    },
+    {
+      "id": "D21",
+      "source": "S20",
+      "path": "ops/osm-notes.md",
+      "text": "OSM means 'offline status marker' in local notes. OSM v2 adds a trailing period in exported labels: 'Ready.'"
+    },
+    {
+      "id": "D22",
+      "source": "S21",
+      "path": "ops/abbreviations.md",
+      "text": "OMS is the order monitoring screen. It is unrelated to OSM, the offline status marker."
+    },
+    {
+      "id": "D23",
+      "source": "S22",
+      "path": "product/settings/quiet-mode.md",
+      "text": "Quiet-mode uses the setting key quiet_mode=true. The UI copy calls it 'Quiet mode' with a space and no hyphen."
+    },
+    {
+      "id": "D24",
+      "source": "S23",
+      "path": "product/settings/alerts.md",
+      "text": "Alert banners remain visible for 45 seconds unless dismissed. Quiet mode suppresses sound but does not hide banners."
+    },
+    {
+      "id": "D25",
+      "source": "S24",
+      "path": "archive/box-index.md",
+      "text": "Box 7 holds sketches of the field-kit latch. The index is a content reference, not the location of the inventory file."
+    },
+    {
+      "id": "D26",
+      "source": "S25",
+      "path": "notes/latch-sketch.md",
+      "text": "The field-kit latch sketch uses a hooked tab and two rivet marks. No inventory counts appear in this sketch."
+    },
+    {
+      "id": "D27",
+      "source": "S26",
+      "path": "ops/tickets/duplicate-policy.md",
+      "text": "When two local tickets describe the same harmless formatting issue, retain the earliest ticket and link the later one as a duplicate."
+    },
+    {
+      "id": "D28",
+      "source": "S27",
+      "path": "ops/tickets/T-17.md",
+      "text": "T-17, opened Monday, reports a missing period in the OSM v2 exported label."
+    },
+    {
+      "id": "D29",
+      "source": "S28",
+      "path": "ops/tickets/T-19.md",
+      "text": "T-19, opened Tuesday, reports the same missing period in the OSM v2 exported label and is a likely duplicate of T-17."
+    },
+    {
+      "id": "D30",
+      "source": "S29",
+      "path": "projects/antenna/terms.md",
+      "text": "In the antenna notebook, a 'lobed tile' is only a fictional geometry label used to name simulation shapes."
+    },
+    {
+      "id": "D31",
+      "source": "S30",
+      "path": "product/release-notes.md",
+      "text": "Release 0.9 introduced local draft saving and Quiet mode. It did not add cloud sync or user accounts."
+    },
+    {
+      "id": "D32",
+      "source": "S31",
+      "path": "ops/receiving.md",
+      "text": "Incoming toner is checked against the packing slip and placed on the supply shelf. This note does not cover printer maintenance."
+    },
+    {
+      "id": "D33",
+      "source": "S32",
+      "path": "literature/river-silt-summary.md",
+      "text": "A fictional river-silt summary describes finer grains near the bend and coarser grains upstream. It offers no sampling protocol."
+    },
+    {
+      "id": "D34",
+      "source": "S33",
+      "path": "docs/runbooks/published/notes.md",
+      "text": "Published runbooks are read-only reference material. Draft notes may change without notice."
+    },
+    {
+      "id": "D35",
+      "source": "S34",
+      "path": "product/archive/quiet-mode-proposal.md",
+      "text": "An early Quiet-mode proposal used the phrase 'silent-mode'. That wording was rejected before release."
+    }
+  ],
+  "queries": [
+    {
+      "id": "Q1",
+      "text": "What is the exact path of the field-kit inventory?",
+      "group": "exact",
+      "grades": {
+        "D1": 2,
+        "D25": 0,
+        "D26": 0
+      },
+      "rationale": "D1 explicitly states the requested path; D25 and D26 mention field-kit content but are deliberately not its location."
+    },
+    {
+      "id": "Q2",
+      "text": "Open workshop/terms.md",
+      "group": "exact",
+      "grades": {
+        "D2": 2
+      },
+      "rationale": "D2 belongs to the exact requested path. The path appears only in metadata, so document-text retrieval may miss it."
+    },
+    {
+      "id": "Q3",
+      "text": "Open product/current/widget-spec.md",
+      "group": "exact",
+      "grades": {
+        "D5": 2,
+        "D6": 0
+      },
+      "rationale": "D5 belongs to the requested path. D6 is an archived version at another path. Neither passage repeats its path in the document text."
+    },
+    {
+      "id": "Q4",
+      "text": "Which note explains the rare term kerf used for cut layout?",
+      "group": "rare",
+      "grades": {
+        "D2": 2
+      },
+      "rationale": "D2 uniquely pairs kerf with layout estimates."
+    },
+    {
+      "id": "Q5",
+      "text": "What punctuation does OSM v2 add to exported Ready labels?",
+      "group": "rare",
+      "grades": {
+        "D21": 2,
+        "D22": 0,
+        "D28": 1,
+        "D29": 0
+      },
+      "rationale": "D21 states the trailing period; D28 confirms the symptom, while D22 is the confusable OMS acronym and D29 is duplicate ticket noise."
+    },
+    {
+      "id": "Q6",
+      "text": "Where is the quiet_mode=true setting documented?",
+      "group": "exact",
+      "grades": {
+        "D23": 2,
+        "D24": 1,
+        "D35": 0
+      },
+      "rationale": "D23 contains the exact key; D24 explains behavior, and D35 is obsolete terminology."
+    },
+    {
+      "id": "Q7",
+      "text": "Which Widget spec should be used now, and what is its timeout?",
+      "group": "paraphrase",
+      "grades": {
+        "D5": 2,
+        "D6": 0
+      },
+      "rationale": "D5 is explicitly current and gives 45 seconds; D6 is stale and must not win."
+    },
+    {
+      "id": "Q8",
+      "text": "What should happen after swapping the cyan cartridge?",
+      "group": "paraphrase",
+      "grades": {
+        "D7": 2,
+        "D8": 1,
+        "D32": 0
+      },
+      "rationale": "D7 directly requires one calibration; D8 supplies related diagnostic context, while D32 is receiving-only."
+    },
+    {
+      "id": "Q9",
+      "text": "I need a place for an unfinished runbook. Which folder convention applies?",
+      "group": "paraphrase",
+      "grades": {
+        "D12": 2,
+        "D34": 1
+      },
+      "rationale": "D12 names drafts as the correct destination; D34 supports the draft-versus-published distinction."
+    },
+    {
+      "id": "Q10",
+      "text": "What did the frostberry note observe about dawn dew in shade?",
+      "group": "paraphrase",
+      "grades": {
+        "D15": 2
+      },
+      "rationale": "D15 is the sole passage about shaded frostberry dew; it is observational rather than advice."
+    },
+    {
+      "id": "Q11",
+      "text": "Is Wi-Fi visitor access a password, or a web sign-in?",
+      "group": "variant",
+      "grades": {
+        "D3": 2,
+        "D4": 1
+      },
+      "rationale": "D3 establishes the web sign-in flow and D4 explicitly rejects shared passwords."
+    },
+    {
+      "id": "Q12",
+      "text": "OSM-v2: does the exported label end in a full stop?",
+      "group": "variant",
+      "grades": {
+        "D21": 2,
+        "D22": 0
+      },
+      "rationale": "D21 answers despite hyphenation and British punctuation; D22 is an acronym near-match only."
+    },
+    {
+      "id": "Q13",
+      "text": "Does Quiet mode remove alerts or only silence them?",
+      "group": "variant",
+      "grades": {
+        "D24": 2,
+        "D23": 1,
+        "D35": 0
+      },
+      "rationale": "D24 distinguishes banners from sound; D23 confirms the feature naming, and D35 is rejected old wording."
+    },
+    {
+      "id": "Q14",
+      "text": "What is the current launch sequence across rehearsal, observation, and retrospective?",
+      "group": "context",
+      "grades": {
+        "D17": 2,
+        "D19": 1,
+        "D20": 1,
+        "D18": 0
+      },
+      "required": [
+        "D17",
+        "D19",
+        "D20"
+      ],
+      "rationale": "D17 gives the three-stage sequence, D19 gives its current status, and D20 explains Friday; D18 is a stale near-duplicate."
+    },
+    {
+      "id": "Q15",
+      "text": "For cyan toner replacement, what maintenance action and what diagnostic caveat matter?",
+      "group": "context",
+      "grades": {
+        "D7": 2,
+        "D8": 2,
+        "D32": 0
+      },
+      "required": [
+        "D7",
+        "D8"
+      ],
+      "rationale": "D7 mandates calibration after replacement and D8 says drift alone does not always imply toner replacement; D32 is inventory handling only."
+    },
+    {
+      "id": "Q16",
+      "text": "What changed the observation window, and is it still blocked?",
+      "group": "context",
+      "grades": {
+        "D20": 2,
+        "D19": 2,
+        "D17": 1
+      },
+      "required": [
+        "D20",
+        "D19"
+      ],
+      "rationale": "D20 identifies the approval-driven move and D19 says Friday has no blockers; D17 supplies schedule context."
+    },
+    {
+      "id": "Q17",
+      "text": "Which launch-window note is authoritative rather than the copied old one?",
+      "group": "duplicate",
+      "grades": {
+        "D17": 2,
+        "D18": 0,
+        "D20": 1
+      },
+      "rationale": "D17 is labelled current, D18 says it is superseded, and D20 corroborates the approval change."
+    },
+    {
+      "id": "Q18",
+      "text": "For the repeated OSM missing-period report, which ticket should remain canonical?",
+      "group": "duplicate",
+      "grades": {
+        "D27": 1,
+        "D28": 2,
+        "D29": 1
+      },
+      "rationale": "D28 is the original matching report. D27 supplies the general earliest-ticket rule. D29 points back to T-17 as a likely duplicate, but is a later report."
+    },
+    {
+      "id": "Q19",
+      "text": "Are amber and 30 seconds the current Widget chip color and timeout? What are the current values?",
+      "group": "duplicate",
+      "grades": {
+        "D6": 0,
+        "D5": 2
+      },
+      "rationale": "D5 provides both current values. D6 contains the old values and names a replacement but gives neither current value."
+    },
+    {
+      "id": "Q20",
+      "text": "Who is the named approver for the antenna review?",
+      "group": "answerless",
+      "grades": {
+        "D9": 0,
+        "D10": 0,
+        "D30": 0
+      },
+      "rationale": "No document names an approver: D9 explicitly says the role is unassigned, while D10 and D30 contain only project context."
+    },
+    {
+      "id": "Q21",
+      "text": "What is the Cafeteria Wi-Fi password?",
+      "group": "answerless",
+      "grades": {
+        "D3": 0,
+        "D4": 0
+      },
+      "rationale": "The fixture intentionally has no password; D3 gives a login flow and D4 says shared notes do not hold credentials."
+    },
+    {
+      "id": "Q22",
+      "text": "What phone number handles cloud-sync account recovery?",
+      "group": "answerless",
+      "grades": {
+        "D31": 0
+      },
+      "rationale": "D31 states cloud sync and user accounts were not added, and no contact number exists in the fixture."
+    },
+    {
+      "id": "Q23",
+      "text": "Which note gives a river-silt sampling protocol?",
+      "group": "answerless",
+      "grades": {
+        "D33": 0
+      },
+      "rationale": "D33 discusses grain observations but explicitly provides no sampling protocol."
+    }
+  ]
+}
