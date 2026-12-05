@@ -90,8 +90,8 @@ unresolved placeholder, implementer choice, or speculative dependency.
 | #12 | closed | The one-time maintained Streamlit repair completed through [PR #88](https://github.com/sriharshaguthikonda/easy-local-rag/pull/88) at GUI merge `00bcf5d85ec6e881e10364f7501bafc4b1d626a0`. See the [verification receipt](ISSUE-012-streamlit-tts-worker.md#verification-receipt). |
 | #16 | closed | [PR #94](https://github.com/sriharshaguthikonda/easy-local-rag/pull/94) merged reproducible maintained Chroma setup at `2a8749e28f8147be8e0f6266a473b79bd05f64ed`. See the [Windows and Ubuntu verification receipt](ISSUE-016-dx-setup-docs.md#verification-receipt). |
 | #90 | closed | [PR #98](https://github.com/sriharshaguthikonda/easy-local-rag/pull/98) merged to the maintained branch at `93199e470408c9c3223af1f71229c60fef44d155`. See the [verification receipt](ISSUE-090-persistent-lexical-index.md#verification-receipt). |
-| #20 | active | Maintained Chroma slice. [Implementation packet](../superpowers/plans/2026-12-04-issue-020-chroma-ingestion-implementation.md) merged in #100. Maintained branch base `93199e470408c9c3223af1f71229c60fef44d155`. |
-| Active issue | #20 | Maintained Chroma ingestion only. Production enrolment, full #22, full #27, #2 and migration retain their gates. |
+| #20 ingestion (maintained Chroma) | complete | [PR #102](https://github.com/sriharshaguthikonda/easy-local-rag/pull/102) merged at `bcf84f110ea779e0dc461be4578d28b0cd0748c7`. See the [verification receipt](../superpowers/plans/2026-12-04-issue-020-chroma-ingestion-implementation.md#implementation-receipt). Historical #20A/#20B remain open. |
+| Active issue | none | Production enrolment, full #22, full #27, #2 and migration retain their gates. |
 
 Workers use this lifecycle exactly: `planner packet -> ChatGPT review -> GSD checker ->
 corrector -> docs merge -> separate activation PR merge -> implementer initial TDD commit -> code-review agent ->
