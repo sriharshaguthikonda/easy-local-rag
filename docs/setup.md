@@ -77,7 +77,7 @@ uv sync --python 3.11 --locked --no-build --extra ingest
 
 The profiles are additive. `streamlit` supplies the Streamlit UI, `desktop`
 supplies PyQt5 and the desktop search dependencies, and `ingest` supplies the
-HTML splitter, watcher, vault, and CSV-ingest support. Use all three when
+document parsers, splitter, watcher, vault, and CSV-ingest support. Use all three when
 working across the complete maintained surface:
 
 ```text
@@ -313,6 +313,60 @@ the browser. Launch from the checkout so the audio cache guard loads.
 The maintained commands take typed input. The older wake-word helper is
 outside the supported setup. It would require a microphone, PyAudio, and
 network access to Google speech recognition.
+
+## Deterministic document sync
+
+Install the ingest profile with `uv sync --python 3.11 --locked --no-build --extra ingest`.
+Use an existing Chroma collection labelled for the selected model and an
+installed Ollama embedding model served on `127.0.0.1:11434`. The model and
+vector dimensions must match the collection. The first command parses files
+offline. Dry run reads the target and reports planned counts without sending
+text to Ollama.
+
+```text
+uv run --no-sync python chroma_ingest.py scan ./documents
+uv run --no-sync python chroma_ingest.py sync ./documents --store ./.scratch/writer-chroma --collection my_docs --embedding-model mxbai-embed-large --dry-run
+uv run --no-sync python chroma_ingest.py sync ./documents --store ./.scratch/writer-chroma --collection my_docs --embedding-model mxbai-embed-large
+```
+
+Use `--include` or `--exclude` more than once to apply globs to paths relative
+to the root, with `/` as the separator. Exclusions take precedence. The tool
+supports UTF-8 text and Markdown, HTML, text PDFs, and DOCX body paragraphs
+and tables. Prepare OCR and protected PDFs separately. Each source is limited
+to 16 MiB of input, 2 MiB of normalized text, and 1,024 chunks. Use the same physical root on subsequent runs.
+Identical content at two paths retains two independent sources. A uniquely
+matching move can retain its vectors, and an unchanged file is skipped.
+If an owned source loses some chunks, a subsequent sync of the available
+source restores its deterministic chunk set.
+
+Missing sources are retained by default. With `--prune`, a complete scan can
+remove chunks this command owns for missing, in-scope sources. Changed
+sources can also replace their previously owned chunks. The native worker
+checks source identity or absence again immediately before recording a write.
+Back up the store before enabling either workflow on an important corpus. Existing CSV and
+watcher rows can coexist, so ingesting a file already represented in those
+rows can surface duplicate evidence. Prefer a separate collection when
+evaluating the new workflow with an existing corpus.
+
+The command reports counts and a static error code on failure. A failed
+source keeps its earlier chunks. If an interruption leaves a pending update,
+maintained readers and writers stop for that store until recovery:
+
+```text
+uv run --no-sync python chroma_ingest.py recover --store ./.scratch/writer-chroma
+```
+
+Run recovery with the same account and application-state directory. It uses a
+private SQLite record containing the pending source text and vectors and needs
+only the original Chroma store and collection. Keep the state directory local
+and private. Recover before switching versions or restoring a store backup.
+If the collection was replaced while an operation was pending, recovery refuses
+the replacement and keeps the store fenced. Replay requires the original
+collection and database file identity, which a copied backup may not preserve.
+The next search follows the [lexical index](lexical-index.md)'s normal refresh
+path. Use the existing restore procedure if a backup replaces the native store.
+Application fencing coordinates the maintained tools using the same
+application state. Schedule other native Chroma clients separately.
 
 ## 6. HTML watcher
 

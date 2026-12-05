@@ -945,15 +945,22 @@ def ensure(directory, store_path, name, tenant, database, *, catalog, lock, nati
     open file, so the caller reopens it under its own lock hold.
     """
     directory = Path(directory)
-    directory.mkdir(parents=True, exist_ok=True)
-    recorded = json.dumps({"store_path": canonical(store_path)})
-    if not (directory / "store.json").is_file() or (directory / "store.json").read_text(encoding="utf-8") != recorded:
-        (directory / "store.json").write_text(recorded, encoding="utf-8")
     deadline = time.monotonic() + build_seconds
     staging = None
     staged = None
     for attempt in range(1, MAX_ATTEMPTS + 1):
         with lock(), catalog() as view:
+            if attempt == 1:
+                # The directory and store marker are derived state, but they
+                # still carry the identity used by the persistent reader.
+                # Set them up in this existing fenced hold so a pending
+                # ingestion journal cannot be observed or mutated before the
+                # first native/catalog guard.
+                directory.mkdir(parents=True, exist_ok=True)
+                recorded = json.dumps({"store_path": canonical(store_path)})
+                marker_path = directory / "store.json"
+                if not marker_path.is_file() or marker_path.read_text(encoding="utf-8") != recorded:
+                    marker_path.write_text(recorded, encoding="utf-8")
             try:
                 _prune(directory, view)
             except LexicalIndexError:

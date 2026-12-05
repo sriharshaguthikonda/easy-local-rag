@@ -21,7 +21,8 @@ Declare a maintained set. Fixes, guards, contracts and tests apply to it.
 
 **Maintained:** `streamlit_app.py`, `streamlit_groq_lama_chromadb_RAG_ETTS.py`, `rag_gui.py` and the
 `GUI_*.py` modules, `groq_lama_chromadb_RAG_ETTS.py`, `context_retrieval.py`,
-`monitor_file_changes_update_chromaDB.py`, `Text_embeddings_to_chromadb_python.py`.
+`monitor_file_changes_update_chromaDB.py`, `Text_embeddings_to_chromadb_python.py`, and
+`chroma_ingest.py` ([document sync](../setup.md#deterministic-document-sync)).
 
 **Unmaintained:** `localrag.py`, `localrag_no_rewrite.py`, `emailrag2.py`, `collect_emails.py`, the
 `Ollama_*.py` family, the Milvus files (`*MIlvs*`, `*Milvus*`), every `*backup*.py`,
