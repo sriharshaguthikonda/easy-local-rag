@@ -363,7 +363,7 @@ issue_021_maintained_chroma:
     url: https://github.com/modelcontextprotocol/python-sdk
     verified: live
     recheck_after: 2027-03-05
-    decision: Reuse MCPServer and stdio from 2.3.0. A Windows subprocess round trip returned structured tool output through the official client. Keep framing and version negotiation in the SDK.
+    decision: Reuse the low-level Server and stdio from MCP SDK 2.3.0. A Windows subprocess round trip returned structured tool output through the official client. Keep framing and version negotiation in the SDK.
   - name: Chroma MCP
     url: https://raw.githubusercontent.com/chroma-core/chroma-mcp/main/src/chroma_mcp/server.py
     verified: source

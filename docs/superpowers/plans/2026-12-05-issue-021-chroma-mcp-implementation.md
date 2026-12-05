@@ -1,6 +1,6 @@
 # Issue #21 maintained Chroma evidence service and MCP
 
-[Issue #21](https://github.com/sriharshaguthikonda/easy-local-rag/issues/21) | [Canonical plan](../../issues/ISSUE-021-thin-cli-service-client.md) | [Issue ledger](../../issues/README.md) | [Prior art](../../Research/landscape.yaml#issue_021_maintained_chroma)
+[Issue #21](https://github.com/sriharshaguthikonda/easy-local-rag/issues/21) | [Canonical plan](../../issues/ISSUE-021-thin-cli-service-client.md) | [Issue ledger](../../issues/README.md) | [Prior art](../../Research/landscape.yaml)
 
 ## Scope and base
 
@@ -76,12 +76,13 @@ locked optional MCP extra.
   the response envelope. Duplicate basenames remain distinguishable by
   evidence ID. Evidence IDs identify chunks and do not imply answer
   validation or provide an arbitrary-ID read capability.
-- A no-match result is success with an empty hit list. Use safe tool
-  errors with separate invalid argument, unknown tool, Chroma access and
-  recovery, busy, embedding contract, local embedding unavailable, and
-  retrieval failure codes. Invalid or unavailable requests never include
-  echoes, native output, endpoint diagnostics, or tracebacks. List tools
-  without opening Chroma. Stdout carries protocol messages only.
+- A no-match result is success with an empty hit list. Use safe, versioned
+  tool errors for invalid arguments, Chroma access and recovery, busy,
+  embedding contract, local embedding availability, and retrieval failures.
+  An unknown tool returns JSON-RPC invalid params (`-32602`).
+  Invalid or unavailable requests never include echoes, native output,
+  endpoint diagnostics, or tracebacks. List tools without opening Chroma.
+  Stdout carries protocol messages only.
 - Admit at most one retrieval at a time per MCP process. Return busy
   immediately for overlapping searches and retain the slot until the
   underlying call returns after client cancellation. Retain the existing
@@ -182,3 +183,52 @@ and invocation with the v2 SDK.
 
 Remove the local MCP server registration. Existing Chroma collections and
 the derived lexical cache remain usable with the maintained clients.
+
+## Implementation receipt
+
+- The reviewed packet [PR #108](https://github.com/sriharshaguthikonda/easy-local-rag/pull/108)
+  merged as `a7abca17d92d7bf1aaf2651d966620b888899772`. Separate activation
+  [PR #109](https://github.com/sriharshaguthikonda/easy-local-rag/pull/109) merged
+  as `da885a7e973879c09ff9b69a301a576192ab8985`. The maintained base was
+  `5de07002de3c8d92de7158a50ceaa15f4f56db0e`. Both real-subprocess tests at
+  RED `ac262451e560aa6e9aa94ce19ee43051dd2df683` failed at the absent MCP
+  entry point before implementation.
+- Implementation [PR #110](https://github.com/sriharshaguthikonda/easy-local-rag/pull/110)
+  merged to the maintained branch as `1ab2c9023f5c22c681b101bc03e98a5e8e5d91a4`.
+  Its tree matches the independently verified head
+  `554c988744d25d00150cec38b6dd8f06bb567d6d`. Code review identified an
+  ambiguous embedding-contract error and missing boundary tests. The final
+  head distinguishes `embedding_contract` from `hybrid_unavailable` and
+  covers alias retargeting, collection replacement, recovery fencing, the UTF-8
+  output bound, and busy admission after cancellation.
+- Ornith passed seven focused tests and a separate verifier passed eight.
+  The local full suite passed 757 tests with Python egress blocked. The
+  pre-change local baseline passed 748 tests and had two timing-sensitive TTS
+  failures that passed on an isolated rerun. Python compilation, the lock check,
+  and `uv pip check` passed. The network-denied [maintained setup run](https://github.com/sriharshaguthikonda/easy-local-rag/actions/runs/47557255885)
+  passed 757 on Windows and 755 with two skips on Ubuntu. The
+  [secret scan](https://github.com/sriharshaguthikonda/easy-local-rag/actions/runs/47557255901) passed.
+- On Windows, MCP Python SDK 2.3.0 negotiated `2026-07-28`. MCP Inspector
+  CLI 0.21.0 completed the legacy handshake. Both used actual stdio with
+  disposable Chroma stores. The probes exercised tool discovery, structured
+  and text result parity, UTF-8, opaque references, response metadata
+  filtering, and process cleanup. Ranked evidence matched the shared service
+  on three queries in each mode. Hybrid used installed loopback Ollama
+  `mxbai-embed-large`. An all-zero digest returned `embedding_unavailable`.
+  An unknown tool returned `-32602` without a request echo.
+  [Installation and client configuration](https://github.com/sriharshaguthikonda/easy-local-rag/blob/1ab2c9023f5c22c681b101bc03e98a5e8e5d91a4/docs/mcp-evidence.md).
+- The frozen #23 run matched the baseline manifest, ordered ranks, and metric
+  summaries for 35 documents and 23 queries in each of four profiles.
+  Input SHA-256 `4621f5a703be9b7d3490e58a883ca29c52ca2f5e6521635e107033964fe481e0`,
+  model digest `468836162de7f81e041c43663fedbbba921dcea9b9fefea135685a39b2d83dd8`,
+  and vector digest `982777e23737a2f770c28429964dfb0467087b1ee86beef63aadbfd5a3b489d9`
+  matched. Observed baseline to final warm p95 was 3.346 to 2.605 s
+  lexical, 3.578 to 2.721 s vector, 3.294 to 2.510 s hybrid, and 3.372 to
+  2.631 s hybrid-vector-heavy. The first lexical call took 2.444 to 3.154 s.
+  Timings represent one host measurement. The report SHA-256 values were
+  `89e5bd4a63c14e1982b2e5f886e728d5336e19e1e5f0e98c9fa0f764a89781a5` (baseline)
+  and `88551136c1b776e380acba32f61433b195532030e588f072b40903f11d360fa7` (final).
+- The maintained slice is complete. Live issue #21 retains the historical
+  PostgreSQL #21A/#21B milestones, and the independent #2, full #22, full #27
+  and #25 gates retain their ledger states. Verification used synthetic
+  evidence only. Production enrollment and corpus verification remain pending.
