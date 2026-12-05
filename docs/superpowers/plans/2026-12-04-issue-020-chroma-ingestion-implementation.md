@@ -22,13 +22,13 @@ Existing CLI commands, environment options, vault fields, CSV shape, stored row 
 
 Use the native Chroma API for versioned owned records. Reuse the installed Beautiful Soup and semantic-text-splitter, and lock pypdf and python-docx in the ingest extra for page and document-body extraction. A file inventory is the authority for reconciliation. An explicit invocation provides a complete scan and works after downtime. The CSV importer, atomic legacy vault writer and existing HTML monitor retain their commands and data semantics for prior users. The new ingestion route owns its own chunks. Without positive ownership evidence it does not migrate or delete existing legacy rows.
 
-Keep parsing and splitting independent of storage and embedding. Put the source scan and text extraction in `ingest_documents.py`. Put the CLI, filesystem-to-collection reconciliation and recovery in `chroma_ingest.py`. Put the recovery record in `chroma_ingest_state.py` and the reader fence in the existing `chroma_hybrid_retrieval.store_lock`. Reuse the native operation isolation and #7/#11 checks for store identity and writer admission. Keep the #90 update path driven by Chroma's revision. The importer neither writes nor deletes the lexical index.
+Keep parsing and splitting independent of storage and embedding. `ingest_documents.py` handles source discovery, extraction and chunking. `chroma_ingest.py` handles the CLI, local embedding and filesystem-to-collection reconciliation. `chroma_ingest_native.py` verifies and applies native mutations and replay, and `chroma_ingest_state.py` stores the pending record. The reader fence uses the existing `chroma_hybrid_retrieval.store_lock`. The native worker reuses the #7/#11 store identity and writer-admission checks, and Chroma's revision drives the existing #90 lexical update path.
 
 ### Command and resource limits
 
 - `chroma_ingest.py scan ROOT [--include GLOB] [--exclude GLOB]` parses a bounded inventory without opening Chroma or an embedding client. `sync ROOT --store PATH --collection NAME --embedding-model MODEL` additionally accepts `--dry-run` and `--prune`. A separate `recover --store PATH` replays the already selected target without opening source files or contacting a provider. The existing writer paths retain their create and enrollment contracts; the new writer opens an existing compatible collection.
 - Accept dot extensions case-insensitively and match explicit glob patterns on POSIX-style root-relative paths. Use UTF-8 with optional BOM, normalize line endings and reject invalid input. Use the locked Beautiful Soup HTML parser, pypdf 7.2.0 and python-docx 1.2.0. Skip OCR, encryption and formats outside the listed supported extensions. Bound input to 16 MiB, normalized text to 2 MiB and chunk count to 1,024 per source, keeping existing data for an oversized source. Use the pinned splitter with a 1,200-character maximum and 100-character overlap.
-- Deny proxy inheritance and redirects in the explicit loopback Ollama adapter. Use the maintained `ollama.Client.embeddings(model=..., prompt=...)` endpoint for the same vector semantics as existing queries. Check the selected tag is locally installed before sending any source text. Validate all vectors for count, shape and finite values before publishing a recovery record. Embedding failures leave the corresponding source unchanged.
+- Use the locked `httpx` client for Ollama. Read the full response from `/api/tags` to validate the selected local tag, including remote-model fields. Send text to the same `POST /api/embeddings` endpoint used for maintained queries. Both requests use literal loopback and disable proxy inheritance and redirect following. Validate vectors for count, shape and finite values before publishing a recovery record. Embedding failures leave the corresponding source unchanged.
 - Bound native operations to 128 chunks per call or the native client limit, whichever is smaller. Never pass source content or embeddings in process arguments, diagnostics or repository artifacts. The local recovery record is sensitive data while it exists. Treat the state directory as private and keep it distinct from the rebuildable lexical cache.
 
 The command prints one JSON object per invocation to stdout. Scan emits
@@ -46,7 +46,7 @@ verified local embedding transport.
 ### Source contract
 
 - Use an explicit root, optional repeatable include and exclude globs, and an explicit store, collection and model for writes. Discover regular UTF-8 text and Markdown, HTML, text PDF and DOCX in sorted root-relative order. Do not follow symlinks, junctions or special files. Do not process paths resolving beyond the root. An unreadable root or incomplete traversal prevents pruning.
-- SHA-256 hashes raw bytes. The stable root key binds the canonical root path and directory identity so a changed mount cannot be interpreted as deletion of an existing corpus. Source IDs derive from the root key and normalized relative path for new sources. Version IDs bind source ID, raw hash and parser name, version and options. Chunk IDs additionally bind the splitter name, version and options, local locator, offset, ordinal and normalized text hash. Existing chunk identity is deterministic for identical input and settings.
+- SHA-256 hashes raw bytes. The stable root key binds the canonical root path and directory identity so a changed mount cannot be interpreted as deletion of an existing corpus. Source IDs derive from the root key and normalized relative path for new sources. Version IDs bind source ID, raw hash and parser name, version and options. Chunk IDs additionally bind the splitter name, version and options, local locator, offset, ordinal, source chunk count and normalized text hash. Existing chunk identity is deterministic for identical input and settings.
 - Retain independent provenance for each same-content path. Preserve IDs for an unambiguous missing/new same-hash pair using the same parser and chunker in the same root and use native metadata-only updates. Treat ambiguous pairs as independent sources. Handle reuse of a prior path without conflating it with a renamed source. Persist relative locators plus format-specific provenance. PDF chunks keep 1-based page numbers, HTML keeps section provenance, DOCX keeps body-block provenance and every chunk keeps normalized character offsets within its locator.
 - Skip unchanged source bytes and parser/chunker versions without re-embedding or mutating Chroma. Invalid encoding, unsupported protected PDF, malformed data, empty parsed text, partial scan or an unstable read cannot supersede healthy chunks. Cap source bytes, normalized output, per-source chunks and embedding batches. Record warnings as bounded codes or counts in normal output.
 - Retain the existing `file_name` and `modification_time` fields. Additional ingestion metadata uses namespaced keys and supported Chroma scalar types. Embeddings remain vectors generated separately through the existing local-model contract. Avoid logging content, document identifiers, paths and provider error bodies.
@@ -72,6 +72,7 @@ The exact Chroma metadata schema for owned rows is:
 | `elrag_root`, `elrag_source`, `elrag_version`, `elrag_sha256`, `elrag_chunk_sha256` | Lowercase hexadecimal SHA-256 for the root key, source ID, source version, raw bytes and normalized chunk text. |
 | `elrag_path`, `elrag_parser`, `elrag_splitter`, `elrag_locator` | POSIX-style relative path, parser stamp, splitter stamp and source location string. |
 | `elrag_ordinal`, `elrag_offset`, `elrag_end` | Zero-based chunk ordinal and half-open Python Unicode character offsets within the normalized locator. |
+| `elrag_chunk_count` | Total chunk count for the source version. Reuse requires a complete, contiguous ordinal set. |
 | `file_name` / `modification_time` | Absolute local path as a string for desktop file opening and a finite mtime in seconds. A touch with identical bytes and same path/pipeline leaves both the stored mtime and the collection revision unchanged. |
 
 UTF-8 JSON arrays with `ensure_ascii=False` and compact separators feed the
@@ -86,7 +87,7 @@ valid UTF-8 representation.
   Start salt at 0. Increment only for collisions with already owned source IDs,
   including reuse of a renamed source's old location.
 - Source version: `["elrag-version-1", source_id, raw_sha256, parser_stamp]`.
-- Chunk ID: `["elrag-chunk-1", source_version, splitter_stamp, locator, ordinal, offset, end, chunk_sha256]`.
+- Chunk ID: `["elrag-chunk-1", source_version, splitter_stamp, locator, ordinal, chunk_count, offset, end, chunk_sha256]`.
 - Normalize parsed text using CRLF/CR to LF with no Unicode composition.
   Preserve order. PDF locators are `page:N`, DOCX locators `block:N`, HTML
   locators `section:N` (one-based document order), and text `text:1`. HTML
@@ -103,9 +104,12 @@ identity still matches, and the current traversal completed without errors.
 An existing path with an invalid or empty parse, denied read, unstable
 fingerprint, non-regular replacement or filtered name never authorizes
 pruning. An empty root needs the same successful inventory and explicit flag.
-Verify a changed source's fingerprint again after embedding and immediately
-before submission. A mismatch returns `source_changed` without journaling or
-mutating that source. Recheck disappearance before submitting deletes.
+After embedding, the guarded native worker checks the source fingerprint and
+the scan-time root immediately before recording the operation. It also checks
+that the old path is still absent for a move or prune. A stale update leaves
+the existing rows intact. A reappearing path blocks prune or downgrades a
+planned move to an independent add. Recovery uses the committed operation and
+works independently of the current filesystem.
 
 ### Reconciliation and recovery
 
@@ -128,6 +132,11 @@ that historical limitation visible. A new persistent ownership index would
 compete with the native source metadata and adds no needed transaction
 boundary.
 
+Post-write verification compares the published vectors in Chroma's float32
+representation. Metadata readback permits one floating-point step for
+`modification_time` because Chroma 1.5.9 can round that value on serialization.
+IDs, ownership, source and document hashes, and all other metadata remain exact.
+
 ## Verification and commit boundaries
 
 1. Commit failing regressions for source identity and offline parsing, lifecycle and actual CLI, interrupted replay and reader fencing. Record the initial failure and exact command. Use only synthetic fixture bytes, embeddings, private state and Chroma stores.
@@ -135,6 +144,37 @@ boundary.
 3. Run `uv run --no-sync python -m pytest tests/test_chroma_ingest.py tests/test_ingest_documents.py -q`. Cover unchanged hashes, offline no database writes, Unicode and malformed inputs, HTML sections, PDF pages, DOCX body, same-hash copies with the original present, ambiguous and unique renames, path reuse, source/parser/chunker identity changes, incomplete scan, embedding/parse failure, ownership checks, interruption before and between native calls, journal replay, competing writers, foreign-ID collisions, disk or journal failure, process termination between native calls, recovery after source removal, and changed/recreated collection refusal.
 4. Under `tests/egress_guard` run `uv run --no-sync python -m pytest tests -q`. Compare indexed and request-scoped ranking after insert, rename, update and prune. Compare store revision and cache reuse on the no-op path. Verify lexical/oracle parity after copy and ambiguous changes and unchanged parity on failed parse. Test input/embedding failures, excluded and inaccessible paths, and complete empty roots under prune. Verify literal loopback, proxy and redirect denial, unavailable local tags, protected state permissions and sanitized failures. Verify mixed owned/unowned records and #7/#11 entrypoint and concurrency behavior. Run `uv pip check`, compile edited modules and run the #90 synthetic benchmark at 25,601 rows. Include a bounded ingestion timing sample.
 5. Independently review and verify the exact implementation head, including the locked Windows and Ubuntu setup jobs. Record the maintained implementation merge, tested head, failure/replay receipt, performance and residual limits in this packet and the canonical ledger. Keep the original migration work open if its immutable handoffs remain pending.
+
+## Implementation receipt
+
+- [PR #102](https://github.com/sriharshaguthikonda/easy-local-rag/pull/102) merged into the maintained branch on 2026-12-05 at `bcf84f110ea779e0dc461be4578d28b0cd0748c7`. The merged tree matches reviewed and tested commit `830664a67774b2d9ac7d8e299a8a2d97d0ccd189`. Independent review covered shared-store fences, final source rechecks, replay and the Windows ACL follow-up.
+- Locked setup and the full regression suite with external Python networking disabled passed on [Windows (735 passed)](https://github.com/sriharshaguthikonda/easy-local-rag/actions/runs/47364525491/job/145150601554) and on [Ubuntu (733 passed, two Windows-only skips)](https://github.com/sriharshaguthikonda/easy-local-rag/actions/runs/47364525491/job/145150600923). The [secret scan](https://github.com/sriharshaguthikonda/easy-local-rag/actions/runs/47364525291/job/145150599956) passed.
+- The initial journal and lifecycle regressions were committed before their implementations in `be03023` and `0ca74de`. The product uses four modules and the existing guarded native Chroma process. It leaves legacy rows with their existing ownership and retrieval semantics. Later regressions check missing trailing chunks, rename ambiguity, forged chunk-count metadata and source changes between scan and publication.
+- Windows CI reproduced native access violations in the [test oracle](https://github.com/sriharshaguthikonda/easy-local-rag/actions/runs/47357488024/job/145125788621) and [legacy-row fixture setup](https://github.com/sriharshaguthikonda/easy-local-rag/actions/runs/47358592967/job/145129673107). All raw ingestion fixture operations now use fresh native subprocesses, matching the #90 oracle isolation pattern.
+- The [next Windows run](https://github.com/sriharshaguthikonda/easy-local-rag/actions/runs/47359999683/job/145134666368) exposed a private-state ACL failure. A local regression pre-seeded an explicit `Users` grant and reproduced the failure. Initialization now replaces the directory ACL with protected rules for the current token user and LocalSystem before SQLite writes content. The regression checks both the new directory ACL and the database file's inherited permissions. [Windows ACL replacement API](https://learn.microsoft.com/en-us/dotnet/api/system.io.directory.setaccesscontrol?view=netframework-4.8.1)
+- A native child exited with status 73 after upsert and before deletion. Normal maintained operations were fenced. Explicit recovery finished the write after the source was removed, then became a no-op on the next invocation. A separate test dropped and recreated the collection under the same name. Recovery refused the replacement and preserved both the sentinel and the pending record.
+- The 25,601-row synthetic #90 benchmark with `--check --verify-ingestion --runs 3` passed on `830664a`. It measured 2.516 s cold, 2.371 s after ingestion, 2.355 s mean warm hybrid and 2.331 s mean warm lexical retrieval. The FTS index occupied 2.6 MiB. These are local timing samples under the active host load.
+- A real loopback Ollama smoke test used synthetic TXT, Markdown, HTML, PDF and DOCX sources in a temporary 1,024-dimensional collection. Preview planned five adds in 4.375 s, sync added five in 16.938 s, and repeat sync found five unchanged in 3.656 s. Maintained lexical search returned all four documents containing the query term. The smoke test used a disposable collection.
+
+### Residual limits
+
+The command runs on explicit invocation. Scanned PDFs require separate OCR,
+and the legacy watcher and CSV importer retain their existing behavior. Legacy
+rows remain outside the sync command's ownership. Existing labels and vector
+dimensions can establish compatibility, while historical model digests are
+unavailable. A source publishes under one shared-store lock after preparation.
+Readers and other writers using the same application-state directory honor
+the fence. External Chroma clients or separate state directories can bypass it.
+The source filesystem and Chroma do not share a transaction. An external
+editor can still make a change after the final check and the next sync
+reconciles it. If the collection identity changes with a pending operation,
+recovery stays fenced. Resolve pending operations before restoring or replacing
+a store. Replay requires the original collection and database file identity,
+which a copied backup may not preserve. The no-op path validates owned chunk
+metadata and completeness without a full document or vector integrity scan.
+Owned metadata is fetched in pages and kept
+for reconciliation. Its memory use grows with owned rows, and each changed
+source incurs native worker startup.
 
 ## Rollback
 

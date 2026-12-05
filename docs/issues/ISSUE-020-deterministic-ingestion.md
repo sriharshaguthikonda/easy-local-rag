@@ -12,21 +12,12 @@ is superseded historical context, not implementation authority.
 
 ## Maintained Chroma slice
 
-The owner's 2026-12-04 direction authorizes a maintained Chroma implementation
-after #7, #10, #11, #12, #13, #16 and #90. The [maintained implementation
-packet](../superpowers/plans/2026-12-04-issue-020-chroma-ingestion-implementation.md) records the current caller audit, architecture, tests and
-rollback. Its scope is deterministic offline parsing and chunk identity,
-explicit source reconciliation, durable interruption recovery and native
-Chroma writes under the existing writer and embedding contracts.
-
-The maintained acceptance gate requires synthetic Windows and Ubuntu coverage
-for repeat identity, source provenance, no-op, updates, precise pruning,
-rename and copy handling, partial parsing, owned-row protection, and replay
-after interrupted publication. The independent verifier compares maintained
-lexical retrieval with the request-scoped oracle after every supported
-mutation type and confirms unchanged sync preserves the collection revision.
-The maintained slice gets its own receipt and closeout; the migration gate
-below still governs closure of the original #20A/#20B work.
+Completed through [PR #102](https://github.com/sriharshaguthikonda/easy-local-rag/pull/102)
+on the maintained application branch. The workflow adds offline parsing and
+stable chunk identity, scoped source reconciliation, and recovery after an
+interrupted native write. The [verification receipt](../superpowers/plans/2026-12-04-issue-020-chroma-ingestion-implementation.md#implementation-receipt)
+records the caller audit, independent review, platform tests, lexical parity
+and rollback. The migration gate below still governs closure of #20A/#20B.
 
 ## Dependencies
 
