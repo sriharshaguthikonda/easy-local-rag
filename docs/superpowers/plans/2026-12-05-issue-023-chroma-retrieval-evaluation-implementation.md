@@ -14,8 +14,8 @@ contract and its dependencies remain in the canonical issue plan.
 Add an opt-in, retrieval-only runner. Build a new disposable Chroma collection
 from explicit inputs. Rank with the same guarded Chroma and persistent FTS
 lookup used by maintained callers. Keep corpus rows, query text, filters,
-collection settings and query embeddings fixed across modes. Exact-mode
-and provenance failures are reported at query level. Preserve current
+collection settings and query embeddings fixed across modes. Report exact-lookup outcomes per query. A source snapshot mismatch aborts
+the run with a static diagnostic before publication. Preserve current
 application defaults, fallback semantics, locking, recovery, and provider
 contracts. No production store access or generation is needed.
 
@@ -179,3 +179,37 @@ acronym examples, and separate no-answer accounting. The contract above
 adopts these findings. A fixed SciFact sample supports exploratory
 comparisons. Run the full test panel and use separate tuning data before a
 ranking default change.
+
+## Implementation receipt
+
+- Planning and separate activation merged in [PR #104](https://github.com/sriharshaguthikonda/easy-local-rag/pull/104)
+  and [PR #105](https://github.com/sriharshaguthikonda/easy-local-rag/pull/105). RED commit
+  [`598bfb5`](https://github.com/sriharshaguthikonda/easy-local-rag/commit/598bfb5ee9af639064eeedf3e9ab5befa33fc35f)
+  produced nine expected missing-module failures under the egress guard.
+  The public panel and 800-character splitter profile were fixed before
+  scoring.
+- Ornith traced maintained retrieval and drafted fixture scenarios.
+  The planning review and GSD check shaped the test panel and reporting
+  contract. Independent code review drove corrections to sparse judgment
+  coverage, exact top-one accounting, input validation, and static failure
+  handling. A supplemental ChatGPT advisory review confirmed the
+  exploratory scope and called for rank-preserving scoring and more
+  complete judgments before a default change.
+- [PR #106](https://github.com/sriharshaguthikonda/easy-local-rag/pull/106) merged the reviewed head `e290a91afa12fd5d563c9650dc1b79e619acc590` as
+  `5de07002de3c8d92de7158a50ceaa15f4f56db0e`. [Exact-head CI](https://github.com/sriharshaguthikonda/easy-local-rag/actions/runs/47528087513) passed on Windows
+  (750 passed) and Ubuntu (748 passed, 2 optional skips), with external Python networking
+  blocked during regressions. Local verification recorded 747 full-suite regressions on the initial runner and 15 focused tests on the final code and
+  passed compilation, lockfile, installed dependency and diff checks.
+- The two fixture runs agreed on all 92 profile-query rows and their
+  vector fingerprint. The 48-query SciFact panel used all 5,183
+  abstracts, indexed as 17,252 chunks. The independent scoring check
+  reproduced all 192 public profile-query rows. Ornith independently checked the interpretation of the public scores and sparse labels.
+- Mean nDCG@10 was 0.911 for vector and 0.824 for equal hybrid on
+  the fixture, and 0.708 and 0.668 respectively on SciFact. The public
+  judgment coverage ranged from 14.6% to 22.5%. Vector-heavy hybrid
+  led known-source recall at 0.813. The [measured baseline](https://github.com/sriharshaguthikonda/easy-local-rag/blob/5de07002de3c8d92de7158a50ceaa15f4f56db0e/docs/Research/issue-023/baseline.md)
+  documents the exact-path miss, paraphrase differences, repeated
+  sources, stale copies, answerless controls and host timing limits.
+  Ranker defaults remain as maintained. This receipt releases the slot
+  for the maintained evaluation slice. Historical migration gates
+  continue to require their own evidence.

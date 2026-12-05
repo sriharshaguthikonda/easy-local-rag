@@ -16,7 +16,10 @@ The owner authorized a separate maintained-Chroma retrieval evaluation slice
 on 2026-12-05. It follows the [implementation packet](../superpowers/plans/2026-12-05-issue-023-chroma-retrieval-evaluation-implementation.md).
 It compares the maintained lexical, vector and hybrid paths using versioned
 relevance judgments, with a repeatable local baseline and per-query evidence.
-The remaining sections govern the historical PostgreSQL migration gate.
+[PR #106](https://github.com/sriharshaguthikonda/easy-local-rag/pull/106) completed the maintained Chroma slice at
+`5de07002de3c8d92de7158a50ceaa15f4f56db0e`. The [measured baseline](https://github.com/sriharshaguthikonda/easy-local-rag/blob/5de07002de3c8d92de7158a50ceaa15f4f56db0e/docs/Research/issue-023/baseline.md) has the reproducible
+protocol and per-query records. The remaining sections govern the
+historical PostgreSQL migration gate.
 
 ## Goal
 
