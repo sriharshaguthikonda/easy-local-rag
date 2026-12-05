@@ -23,8 +23,6 @@ def reader_error_message(error):
 def search_evidence(collection, query, limit=5, *, where=None, embedding_model=None, embed=None):
     """Return guarded retrieval rows using lexical or opt-in hybrid ranking."""
     lexical = embedding_model is None and embed is None
-    if lexical and (limit <= 0 or not re.search(r"[^\W_]", query)):
-        return []
     if not lexical and (not embedding_model or not callable(embed)):
         from embedding_contract import EmbeddingContractError
 
@@ -42,6 +40,8 @@ def search_evidence(collection, query, limit=5, *, where=None, embedding_model=N
 
 def search_documents(collection, query, limit=5, *, where=None):
     """Rank stored document text by lexical relevance without a model call."""
+    if limit <= 0 or not re.search(r"[^\W_]", query):
+        return []
     rows = search_evidence(collection, query, limit=limit, where=where)
     return [
         {

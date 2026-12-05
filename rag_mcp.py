@@ -7,7 +7,7 @@ import asyncio
 import hashlib
 import json
 import os
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 import re
 import sys
 import unicodedata
@@ -25,6 +25,7 @@ _MAX_QUERY = 2_000
 _MAX_EXCERPT = 2_000
 _MAX_SOURCE = 240
 _MAX_RESULT_BYTES = 512 * 1024
+_EMBEDDING_DIGEST = re.compile(r"(?:sha256:)?[0-9a-fA-F]{64}")
 _INPUT_SCHEMA = {
     "type": "object",
     "additionalProperties": False,
@@ -44,10 +45,12 @@ def _compact(value: dict[str, Any]) -> str:
 def _result(payload: dict[str, Any], *, is_error: bool = False) -> types.CallToolResult:
     rendered = _compact(payload)
     fallback = json.dumps(rendered, ensure_ascii=False, separators=(",", ":"))
-    if len(rendered.encode("utf-8")) + len(fallback.encode("utf-8")) > _MAX_RESULT_BYTES:
+    if not is_error and len(rendered.encode("utf-8")) + len(fallback.encode("utf-8")) > _MAX_RESULT_BYTES:
         return _error("retrieval_failed")
     return types.CallToolResult(
-        content=[types.TextContent(type="text", text=rendered)], structuredContent=payload, isError=is_error,
+        content=[types.TextContent(type="text", text=rendered)],
+        structured_content=payload,
+        is_error=is_error,
     )
 
 
@@ -56,6 +59,7 @@ def _error(code: str) -> types.CallToolResult:
         "invalid_arguments": "The evidence request arguments are invalid.",
         "busy": "An evidence retrieval is already in progress.",
         "hybrid_unavailable": "Hybrid retrieval is not configured for this server.",
+        "embedding_contract": "The collection and configured embedding model are incompatible.",
         "embedding_unavailable": "The local embedding provider is unavailable.",
         "retrieval_failed": "Evidence retrieval could not be completed.",
         "missing_store": "The selected Chroma store is unavailable.",
@@ -65,7 +69,7 @@ def _error(code: str) -> types.CallToolResult:
         "incompatible": "The selected Chroma store is unavailable.",
         "unavailable_store": "The selected Chroma store is unavailable.",
         "permission": "The selected Chroma store is unavailable.",
-        "recovery_pending": "The selected Chroma store is unavailable.",
+        "recovery_pending": "Complete Chroma ingestion recovery before retrying.",
         "changed": "The selected Chroma store changed during retrieval.",
     }
     return _result(
@@ -94,10 +98,13 @@ def _arguments(value: Any) -> tuple[str, int, str] | None:
 
 
 def _source(value: Any) -> str:
-    name = str(value or "").replace("\\", "/").rsplit("/", 1)[-1]
+    if not isinstance(value, str):
+        return ""
+    name = PureWindowsPath(value).name
+    name = "".join(char for char in name if not unicodedata.category(char).startswith("C"))
     if name in {".", ".."} or re.fullmatch(r"[A-Za-z]:", name):
         return ""
-    return "".join(char for char in name if not unicodedata.category(char).startswith("C"))[:_MAX_SOURCE]
+    return name[:_MAX_SOURCE]
 
 
 def _evidence_id(collection_id: Any, chunk_id: Any) -> str:
@@ -122,22 +129,24 @@ def _payload(rows: list[dict[str, Any]], mode: str) -> dict[str, Any]:
     return {"schema_version": _SCHEMA_VERSION, "mode": mode, "hits": hits}
 
 
-def create_server(store: str | os.PathLike[str], collection: str, *, embedding_model: str | None = None,
-                  embedding_digest: str | None = None) -> Server:
+def create_server(
+    store: str | os.PathLike[str], collection: str, *, embedding_model: str | None = None,
+    embedding_digest: str | None = None,
+) -> Server:
     """Create the MCP server without opening the configured Chroma store."""
     selected = None
-    active: asyncio.Future | None = None
+    active: asyncio.Future[types.CallToolResult] | None = None
     hybrid_ready = (
         isinstance(embedding_model, str) and bool(embedding_model.strip())
         and isinstance(embedding_digest, str)
-        and bool(re.fullmatch(r"(?:sha256:)?[0-9a-fA-F]{64}", embedding_digest.strip()))
+        and bool(_EMBEDDING_DIGEST.fullmatch(embedding_digest.strip()))
     )
 
     tool = types.Tool(
         name=_TOOL_NAME,
         description="Search the launch-selected local collection for evidence excerpts.",
-        inputSchema=_INPUT_SCHEMA,
-        annotations=types.ToolAnnotations(readOnlyHint=True, openWorldHint=False),
+        input_schema=_INPUT_SCHEMA,
+        annotations=types.ToolAnnotations(read_only_hint=True, open_world_hint=False),
     )
 
     async def list_tools(_ctx, _params):
@@ -145,7 +154,6 @@ def create_server(store: str | os.PathLike[str], collection: str, *, embedding_m
 
     def search(query: str, limit: int, mode: str):
         nonlocal selected
-        from chroma_ingest import _OllamaEmbedder
         from offline_search import open_local_collection, search_evidence
 
         if selected is None:
@@ -153,20 +161,20 @@ def create_server(store: str | os.PathLike[str], collection: str, *, embedding_m
         if mode == "lexical":
             return search_evidence(selected, query, limit=limit)
 
-        provider = None
-        try:
-            def embed():
-                nonlocal provider
-                if provider is None:
-                    provider = _OllamaEmbedder(embedding_model, expected_digest=embedding_digest)
-                return provider(query)
+        from chroma_ingest import _OllamaEmbedder
 
-            return search_evidence(
-                selected, query, limit=limit, embedding_model=embedding_model, embed=embed,
-            )
-        finally:
-            if provider is not None:
+        def embed():
+            # The guarded retrieval checks collection/modality compatibility before
+            # invoking this callback. The provider is never opened for rejected stores.
+            provider = _OllamaEmbedder(embedding_model, expected_digest=embedding_digest)
+            try:
+                return provider(query)
+            finally:
                 provider.close()
+
+        return search_evidence(
+            selected, query, limit=limit, embedding_model=embedding_model, embed=embed,
+        )
 
     def retrieve(query: str, limit: int, mode: str) -> types.CallToolResult:
         try:
@@ -179,7 +187,7 @@ def create_server(store: str | os.PathLike[str], collection: str, *, embedding_m
             if isinstance(error, ChromaAccessError):
                 return _error(error.code)
             if isinstance(error, EmbeddingContractError):
-                return _error("hybrid_unavailable")
+                return _error("embedding_contract")
             if isinstance(error, IngestError):
                 return _error("embedding_unavailable")
             return _error("retrieval_failed")
@@ -249,13 +257,14 @@ async def _serve(args: argparse.Namespace) -> None:
 
 
 def main(argv: list[str] | None = None) -> int:
-    args = _parser().parse_args(argv)
-    if bool(args.embedding_model) != bool(args.embedding_digest):
-        _parser().error("--embedding-model and --embedding-digest must be provided together")
-    if args.embedding_model and not args.embedding_model.strip():
-        _parser().error("--embedding-model must not be blank")
-    if args.embedding_digest and not re.fullmatch(r"(?:sha256:)?[0-9a-fA-F]{64}", args.embedding_digest.strip()):
-        _parser().error("--embedding-digest must be a SHA-256 digest")
+    parser = _parser()
+    args = parser.parse_args(argv)
+    if (args.embedding_model is None) != (args.embedding_digest is None):
+        parser.error("--embedding-model and --embedding-digest must be provided together")
+    if args.embedding_model is not None and not args.embedding_model.strip():
+        parser.error("--embedding-model must not be blank")
+    if args.embedding_digest is not None and not _EMBEDDING_DIGEST.fullmatch(args.embedding_digest.strip()):
+        parser.error("--embedding-digest must be a SHA-256 digest")
     asyncio.run(_serve(args))
     return 0
 
