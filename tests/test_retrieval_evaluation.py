@@ -201,6 +201,21 @@ def test_beir_uses_only_test_qrels_and_binds_the_selected_panel(tmp_path):
     assert len(panel.queries) == 1
     assert evaluation.describe(full)["input_sha256"] != evaluation.describe(panel)["input_sha256"]
 
+    (tmp_path / "corpus.jsonl").write_text(
+        '{"_id":"source","title":" ","text":" "}\n', encoding="utf-8",
+    )
+    with pytest.raises(evaluation.EvaluationError):
+        evaluation.load_dataset(tmp_path, input_format="beir")
+
+
+def test_invalid_required_elements_are_rejected_without_input_in_error(tmp_path):
+    import retrieval_evaluation as evaluation
+
+    payload = _bundle()
+    payload["queries"][0]["required"] = [{"private-text": "must never be logged"}]
+    with pytest.raises(evaluation.EvaluationError, match="^invalid required documents$"):
+        evaluation.load_dataset(_write_bundle(tmp_path, payload))
+
 
 def test_evaluate_native_profiles_are_opaque_sorted_and_answerless(tmp_path):
     import retrieval_evaluation as evaluation
@@ -313,3 +328,28 @@ def test_embedding_digest_mismatch_rejects_before_embedding(monkeypatch):
     with pytest.raises(IngestError, match="embedding_model_changed"):
         _OllamaEmbedder("fixture", expected_digest="b" * 64)
     assert requests == [("GET", "/api/tags")]
+
+
+def test_cli_embedding_failure_emits_no_sensitive_output(tmp_path, monkeypatch, capsys):
+    import chroma_ingest
+    import retrieval_evaluation as evaluation
+    from ingest_documents import IngestError
+
+    path = _write_bundle(tmp_path, _bundle())
+    digest = evaluation.describe(evaluation.load_dataset(path))["input_sha256"]
+    output = tmp_path / "report.json"
+
+    def fail(*args, **kwargs):
+        raise IngestError("private diagnostic")
+
+    monkeypatch.setattr(chroma_ingest, "_OllamaEmbedder", fail)
+    with pytest.raises(SystemExit) as error:
+        evaluation._cli([
+            "run", str(path), "--model", "private-model", "--model-digest", "a" * 64,
+            "--input-sha256", digest, "--output", str(output),
+        ])
+    captured = capsys.readouterr()
+    assert error.value.code == 2
+    assert not output.exists()
+    assert captured.out == ""
+    assert captured.err == "retrieval-evaluation: local embedding provider rejected the run\n"

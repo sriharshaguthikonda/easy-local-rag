@@ -180,10 +180,12 @@ def _chunk_beir(title: str, text: str, splitter: Any) -> list[str]:
     content = (title + "\n\n" + text).strip()
     _string(content)
     try:
-        chunks = splitter.chunks(content)
-    except Exception as exc:
+        chunks = [chunk for chunk in splitter.chunks(content) if chunk.strip()]
+    except ValueError as exc:
         raise EvaluationError("invalid BEIR corpus") from exc
-    return [chunk for chunk in chunks if chunk.strip()]
+    if not chunks:
+        raise EvaluationError("BEIR source has no indexable chunks")
+    return chunks
 
 
 def _beir(directory: Path, query_limit: int | None) -> Dataset:
