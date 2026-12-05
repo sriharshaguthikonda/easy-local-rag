@@ -92,8 +92,8 @@ unresolved placeholder, implementer choice, or speculative dependency.
 | #90 | closed | [PR #98](https://github.com/sriharshaguthikonda/easy-local-rag/pull/98) merged to the maintained branch at `93199e470408c9c3223af1f71229c60fef44d155`. See the [verification receipt](ISSUE-090-persistent-lexical-index.md#verification-receipt). |
 | #20 ingestion (maintained Chroma) | complete | [PR #102](https://github.com/sriharshaguthikonda/easy-local-rag/pull/102) merged at `bcf84f110ea779e0dc461be4578d28b0cd0748c7`. See the [verification receipt](../superpowers/plans/2026-12-04-issue-020-chroma-ingestion-implementation.md#implementation-receipt). Historical #20A/#20B remain open. |
 | #23 evaluation (maintained Chroma) | complete | [PR #106](https://github.com/sriharshaguthikonda/easy-local-rag/pull/106) merged as `5de07002de3c8d92de7158a50ceaa15f4f56db0e`. See the [measured baseline](https://github.com/sriharshaguthikonda/easy-local-rag/blob/5de07002de3c8d92de7158a50ceaa15f4f56db0e/docs/Research/issue-023/baseline.md) and [verification receipt](../superpowers/plans/2026-12-05-issue-023-chroma-retrieval-evaluation-implementation.md#implementation-receipt). The historical PostgreSQL parity gate remains open. |
-| #21 evidence service and MCP (maintained Chroma) | planning | [Implementation packet](../superpowers/plans/2026-12-05-issue-021-chroma-mcp-implementation.md). Separate activation follows packet review. |
-| Active issue | none | The maintained Chroma evaluation released the implementation slot. |
+| #21 | active | Maintained Chroma evidence service and MCP only. [Reviewed implementation packet](../superpowers/plans/2026-12-05-issue-021-chroma-mcp-implementation.md). |
+| Active issue | #21 | Maintained Chroma evidence service and MCP. The historical PostgreSQL issue and other rollout gates retain their states. |
 
 Workers use this lifecycle exactly: `planner packet -> ChatGPT review -> GSD checker ->
 corrector -> docs merge -> separate activation PR merge -> implementer initial TDD commit -> code-review agent ->
