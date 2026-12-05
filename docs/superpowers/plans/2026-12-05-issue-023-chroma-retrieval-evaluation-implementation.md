@@ -34,9 +34,12 @@ contracts. No production store access or generation is needed.
   qrels. Expose full test evaluation as an option. Record the archive checksum,
   frozen input fingerprints, selection and qrel coverage. The abstract is
   the unit judged. A pre-scoring loopback probe found that some full abstracts
-  exceed the installed model's input capacity. Use the maintained ingestion
-  splitter (1,200 characters, 100 overlap, trim disabled) on the stripped
-  title, blank line and abstract. Keep nonblank chunks and the full document
+  exceed the installed model's 512-token capacity, including an abstract
+  segment of 1,136 characters under the maintained 1,200-character setting.
+  Use the maintained semantic splitter with an 800-character evaluation cap,
+  100 overlap and trim disabled, on the stripped title, blank line and
+  abstract. Use the same resulting chunks in every profile. Keep nonblank
+  chunks and the full document
   set. Score each source at its first native chunk rank. Later chunks from
   that source consume rank positions and receive zero additional gain.
   Public results cover scientific evidence retrieval with sparse author
@@ -94,7 +97,7 @@ evidence, answerless behavior, incomplete labels, and runtime regressions.
    IDs and dangling qrels. Test graded discount math, true numeric rank,
    short lists, explicitly judged zero vs unjudged, and answerless cases.
    Use sentinel query text, path, content and IDs to check report redaction.
-2. **Implement runner.** Own `retrieval_evaluation.py`, the evaluation
+2. **Implement runner.** Own `retrieval_evaluation.py` and `retrieval_eval_data.py`, the evaluation
    extra in `pyproject.toml` and `uv.lock`, and the minimal digest guard
    in `chroma_ingest.py`. Import BEIR `corpus.jsonl`, `queries.jsonl`
    and `qrels/test.tsv` directly. Use compact deterministic JSON for the
