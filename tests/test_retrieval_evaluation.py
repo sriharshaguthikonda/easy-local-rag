@@ -6,6 +6,7 @@ or partially implemented evaluator should report each contract failure directly.
 
 import json
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -22,7 +23,7 @@ def _bundle(*, documents=None, queries=None):
             },
             {
                 "id": "doc-b",
-                "source": "fixture-source",
+                "source": "fixture-source-b",
                 "path": "fixtures/doc-b.txt",
                 "text": "berry harbour",
             },
@@ -127,6 +128,13 @@ def test_score_ranking_distinguishes_zero_grade_from_missing_judgment():
     assert result["recall"] is None
 
 
+def test_score_ranking_coverage_only_counts_returned_ranks_at_cutoff():
+    import retrieval_evaluation as evaluation
+
+    result = evaluation.score_ranking({"known": 1}, ["known", "unjudged"], cutoff=1)
+    assert result["judged"] == 1.0
+
+
 def test_score_ranking_uses_cutoff_denominator_and_defines_answerless_coverage():
     import retrieval_evaluation as evaluation
 
@@ -166,6 +174,32 @@ def test_load_dataset_accepts_beir_and_source_repeats_keep_their_slots(tmp_path)
     )
     assert result["precision"] == pytest.approx(1 / 2)
     assert result["recall"] == pytest.approx(1 / 2)
+
+
+def test_beir_uses_only_test_qrels_and_binds_the_selected_panel(tmp_path):
+    import retrieval_evaluation as evaluation
+
+    (tmp_path / "qrels").mkdir()
+    (tmp_path / "corpus.jsonl").write_text(
+        '{"_id":"source","title":"Apple","text":"orchard"}\n', encoding="utf-8",
+    )
+    (tmp_path / "queries.jsonl").write_text(
+        '{"_id":"test-a","text":"fruit"}\n{"_id":"test-b","text":"trees"}\n'
+        '{"_id":"training","text":"train me"}\n', encoding="utf-8",
+    )
+    qrel_header = "query-id\tcorpus-id\tscore\n"
+    (tmp_path / "qrels" / "train.tsv").write_text(
+        qrel_header + "training\tsource\t1\n", encoding="utf-8",
+    )
+    (tmp_path / "qrels" / "test.tsv").write_text(
+        qrel_header + "test-a\tsource\t1\ntest-b\tsource\t1\n", encoding="utf-8",
+    )
+
+    full = evaluation.load_dataset(tmp_path, input_format="beir")
+    panel = evaluation.load_dataset(tmp_path, input_format="beir", query_limit=1)
+    assert [query.id for query in full.queries] == ["test-a", "test-b"]
+    assert len(panel.queries) == 1
+    assert evaluation.describe(full)["input_sha256"] != evaluation.describe(panel)["input_sha256"]
 
 
 def test_evaluate_native_profiles_are_opaque_sorted_and_answerless(tmp_path):
@@ -223,3 +257,59 @@ def test_evaluate_native_profiles_are_opaque_sorted_and_answerless(tmp_path):
         "Rationale is deliberately private",
     ):
         assert sentinel not in rendered
+
+
+def test_evaluate_preserves_sparse_judgments_at_native_ranks(monkeypatch):
+    import chroma_hybrid_retrieval as retrieval
+    import retrieval_evaluation as evaluation
+    from retrieval_eval_data import Document, Query
+
+    documents = (
+        Document("a", "missing", "first", "unknown relevance"),
+        Document("b", "judged", "second", "direct evidence"),
+    )
+    dataset = evaluation.Dataset(
+        documents, (Query("q", "query text", "beir", {"judged": 1}, ""),), "beir",
+    )
+    hits = [
+        {"chunk_id": f"e{ordinal:08d}", "document": row.text, "meta": {"file_name": row.path}}
+        for ordinal, row in enumerate(documents, 1)
+    ]
+    monkeypatch.setattr(evaluation, "_build_native", lambda *_: None)
+    monkeypatch.setattr(retrieval, "open_existing_collection", lambda path, name: SimpleNamespace(
+        path=path, name=name, id="tested", file_identity="tested",
+    ))
+    monkeypatch.setattr(retrieval, "search_store", lambda *_, **__: hits)
+    report = evaluation.evaluate(dataset, model="fixed", model_digest="fixed", embed=lambda _: [1.0])
+    for profile in report["profiles"].values():
+        assert profile["queries"][0]["metrics"]["judged"] == 0.5
+        assert profile["queries"][0]["metrics"]["rr"] == 0.5
+        assert profile["queries"][0]["top_grade"] is None
+        assert profile["summary"]["exact_top1"] == profile["summary"]["exact_queries"] == 0
+
+
+def test_embedding_digest_mismatch_rejects_before_embedding(monkeypatch):
+    import httpx
+    from chroma_ingest import _OllamaEmbedder
+    from ingest_documents import IngestError
+
+    real_client = httpx.Client
+    requests = []
+
+    def local_tags(request):
+        requests.append((request.method, request.url.path))
+        return httpx.Response(200, json={"models": [{
+            "name": "fixture:latest", "model": "fixture:latest",
+            "digest": "a" * 64, "size": 100,
+        }]})
+
+    def client_factory(**options):
+        assert options["base_url"] == "http://127.0.0.1:11434"
+        assert options["trust_env"] is False
+        assert options["follow_redirects"] is False
+        return real_client(transport=httpx.MockTransport(local_tags), **options)
+
+    monkeypatch.setattr(httpx, "Client", client_factory)
+    with pytest.raises(IngestError, match="embedding_model_changed"):
+        _OllamaEmbedder("fixture", expected_digest="b" * 64)
+    assert requests == [("GET", "/api/tags")]

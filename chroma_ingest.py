@@ -307,7 +307,7 @@ def _loopback(value: Any) -> bool:
 class _OllamaEmbedder:
     """Raw loopback transport so remote tag fields are not dropped by ollama."""
 
-    def __init__(self, model: str):
+    def __init__(self, model: str, *, expected_digest: str | None = None):
         client = None
         try:
             import httpx
@@ -360,6 +360,13 @@ class _OllamaEmbedder:
         if match is None:
             self.close()
             raise IngestError("embedding_model_unavailable")
+        digest = str(match["digest"]).strip().removeprefix("sha256:").casefold()
+        if expected_digest is not None:
+            requested = str(expected_digest).strip().removeprefix("sha256:").casefold()
+            if not _HEX64.fullmatch(requested) or digest != requested:
+                self.close()
+                raise IngestError("embedding_model_changed")
+        self.digest = digest
 
     def __call__(self, text: str) -> list[float]:
         try:

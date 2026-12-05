@@ -354,6 +354,11 @@ desktop = [
     { name = "pyqt5" },
     { name = "rank-bm25" },
 ]
+evaluation = [
+    { name = "httpx" },
+    { name = "ir-measures" },
+    { name = "semantic-text-splitter" },
+]
 ingest = [
     { name = "beautifulsoup4" },
     { name = "nltk" },
@@ -384,6 +389,8 @@ requires-dist = [
     { name = "chromadb", specifier = "==1.0.16" },
     { name = "groq", specifier = ">=0.31.1,<1" },
     { name = "gtts", specifier = "==2.5.4" },
+    { name = "httpx", marker = "extra == 'evaluation'", specifier = ">=0.27,<1" },
+    { name = "ir-measures", marker = "extra == 'evaluation'", specifier = "==0.4.3" },
     { name = "jinja2", specifier = ">=3.1.6,<4" },
     { name = "nltk", marker = "extra == 'ingest'", specifier = ">=3.9.2,<4" },
     { name = "numpy", specifier = ">=1.26.4,<3" },
@@ -397,6 +404,7 @@ requires-dist = [
     { name = "python-docx", marker = "extra == 'ingest'", specifier = "==1.2.0" },
     { name = "python-dotenv", specifier = ">=1.2.1,<2" },
     { name = "rank-bm25", marker = "extra == 'desktop'", specifier = "==0.2.2" },
+    { name = "semantic-text-splitter", marker = "extra == 'evaluation'", specifier = "==0.27.0" },
     { name = "semantic-text-splitter", marker = "extra == 'ingest'", specifier = "==0.27.0" },
     { name = "speechrecognition", specifier = ">=3.14,<4" },
     { name = "streamlit", marker = "extra == 'streamlit'", specifier = ">=1.54,<2" },
@@ -405,7 +413,7 @@ requires-dist = [
     { name = "watchdog", marker = "extra == 'ingest'", specifier = ">=6,<8" },
     { name = "wordcloud", marker = "extra == 'streamlit'", specifier = ">=1.9.4,<2" },
 ]
-provides-extras = ["streamlit", "desktop", "ingest"]
+provides-extras = ["streamlit", "desktop", "ingest", "evaluation"]
 
 [package.metadata.requires-dev]
 dev = [
@@ -624,6 +632,18 @@ source = { registry = "https://pypi.org/simple" }
 sdist = { url = "https://files.pythonhosted.org/packages/01/e1/2069291243c926a2ff1cd706c7f3eeb9b62144bf60f77c9fb9ff2fb26bd3/iniconfig-2.3.1.tar.gz", hash = "sha256:67f4b9c50da0dedf52af349e7749a80a9057a5031199791b906c3bb3ae878960", size = 21209, upload-time = "2026-10-06T22:48:38.076Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/56/43/4ca9e49d27a1fcf6bece6f6aec0ea46bb9112489b93d4b688fb415457bdb/iniconfig-2.3.1-py3-none-any.whl", hash = "sha256:9121e2c1fdb355232495be3194c8dfe87ccc2d5dee45947b78e68f499790d7a7", size = 7552, upload-time = "2026-10-06T22:48:36.959Z" },
+]
+
+[[package]]
+name = "ir-measures"
+version = "0.4.3"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "pytrec-eval-terrier" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/81/b4/d931aa71a73353cf0b8446b3d7ce9ed789e7fe595778d7e061e86faea28d/ir_measures-0.4.3.tar.gz", hash = "sha256:869a6019efefb02dda8b77ca0f68d6d57b01fe34998a46c76425b9fbb396e827", size = 51224, upload-time = "2025-11-25T17:36:52.06Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/76/62/15199767ad9f1e3f793dec253ba6f662cb36e7197fc647bc844a6ecb99bf/ir_measures-0.4.3-py3-none-any.whl", hash = "sha256:3d8b3b5283e4a77df85f9f6c8a1c2c99a7421b78fa014ef97f2ddab3037d3dcf", size = 61311, upload-time = "2025-11-25T17:36:51.183Z" },
 ]
 
 [[package]]
@@ -1341,6 +1361,21 @@ wheels = [
 ]
 
 [[package]]
+name = "pytrec-eval-terrier"
+version = "0.5.11"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "numpy" },
+    { name = "scipy" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/2b/ea/83ddbb17763272db4322f6d2287cc0183bbf91b9dece6c321758c41136cc/pytrec_eval_terrier-0.5.11.tar.gz", hash = "sha256:37258242d8bc1f8ed47a819c5b176198b1b4871f3c3a5f34349e534f74811924", size = 18665, upload-time = "2026-10-16T13:12:58.708Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/0e/22/a8f32ffafd82579fd96e9cb59e7beb15524866bdf8692a3ac00f0fbc7596/pytrec_eval_terrier-0.5.11-cp311-cp311-manylinux_2_24_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:c0c122b9a54e2b5466a494e7719c43b6be082b8a34ce4f928e238835d496c277", size = 304048, upload-time = "2026-10-16T13:17:34.87Z" },
+    { url = "https://files.pythonhosted.org/packages/e0/fc/6ceb53dc44c5e5d711541f5b88779a229b8faf0476fbf6e72fea03a3f6d1/pytrec_eval_terrier-0.5.11-cp311-cp311-musllinux_1_2_x86_64.whl", hash = "sha256:a3aae99fa92e413fcc60bd0c41581bbd16a3406ac60df74064d10c75dd22ce27", size = 1329610, upload-time = "2026-10-16T13:17:36.244Z" },
+    { url = "https://files.pythonhosted.org/packages/4d/d6/f486a2b0efeada3fbb3ec12deebdb11e4f4c733ab1b3b11cd191a2460e8a/pytrec_eval_terrier-0.5.11-cp311-cp311-win_amd64.whl", hash = "sha256:bb0389ae1ea956adbf9072b5f6429cb1431bca03320c386104827466e20d9f9b", size = 56122, upload-time = "2026-10-16T13:13:59.066Z" },
+]
+
+[[package]]
 name = "pytz"
 version = "2026.6"
 source = { registry = "https://pypi.org/simple" }
@@ -1450,6 +1485,20 @@ wheels = [
     { url = "https://files.pythonhosted.org/packages/df/c9/384a9b62f8cd89c8e3e609b8c9052c140e8c01d807261e0517c904b8bf29/rpds_py-2026.9.1-cp311-cp311-win_amd64.whl", hash = "sha256:ce4d4f52e2a4324396caddbd45a97d8d7be5f42edd25d2355282a9c34f9b2f7f", size = 226045, upload-time = "2026-10-04T16:29:13.751Z" },
     { url = "https://files.pythonhosted.org/packages/f0/76/2e915d4115ee453c33e6af17bc1df7e22ddc52974e178eeeb92a78c09983/rpds_py-2026.9.1-pp311-pypy311_pp73-manylinux_2_17_x86_64.manylinux2014_x86_64.whl", hash = "sha256:270bdcdaac5d5b6f73c5e22e7e135c7f2a50e789f71d9e241d5be8d90026e19a", size = 382762, upload-time = "2026-10-04T16:31:51.24Z" },
     { url = "https://files.pythonhosted.org/packages/03/c8/37e555514932cb1ee36c75349187aa882a98dee5d5654c761699ed8a0d27/rpds_py-2026.9.1-pp311-pypy311_pp73-musllinux_1_2_x86_64.whl", hash = "sha256:6eae33003518fd4cb4f83a218d5371469dd3001aa3b87128c005b07762f7fe5e", size = 593658, upload-time = "2026-10-04T16:32:02.14Z" },
+]
+
+[[package]]
+name = "scipy"
+version = "1.17.1"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "numpy" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/7a/97/5a3609c4f8d58b039179648e62dd220f89864f56f7357f5d4f45c29eb2cc/scipy-1.17.1.tar.gz", hash = "sha256:95d8e012d8cb8816c226aef832200b1d45109ed4464303e997c5b13122b297c0", size = 30573822, upload-time = "2026-02-23T00:26:24.851Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/09/7d/af933f0f6e0767995b4e2d705a0665e454d1c19402aa7e895de3951ebb04/scipy-1.17.1-cp311-cp311-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:43af8d1f3bea642559019edfe64e9b11192a8978efbd1539d7bc2aaa23d92de4", size = 35349300, upload-time = "2026-02-23T00:16:49.108Z" },
+    { url = "https://files.pythonhosted.org/packages/e8/19/f926cb11c42b15ba08e3a71e376d816ac08614f769b4f47e06c3580c836a/scipy-1.17.1-cp311-cp311-musllinux_1_2_x86_64.whl", hash = "sha256:4eb6c25dd62ee8d5edf68a8e1c171dd71c292fdae95d8aeb3dd7d7de4c364082", size = 37741314, upload-time = "2026-02-23T00:17:12.576Z" },
+    { url = "https://files.pythonhosted.org/packages/95/da/0d1df507cf574b3f224ccc3d45244c9a1d732c81dcb26b1e8a766ae271a8/scipy-1.17.1-cp311-cp311-win_amd64.whl", hash = "sha256:d30e57c72013c2a4fe441c2fcb8e77b14e152ad48b5464858e07e2ad9fbfceff", size = 36607512, upload-time = "2026-02-23T00:17:23.424Z" },
 ]
 
 [[package]]
