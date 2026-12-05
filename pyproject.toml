@@ -37,6 +37,12 @@ ingest = [
     "watchdog>=6,<8",
 ]
 
+evaluation = [
+    "httpx>=0.27,<1",
+    "ir-measures==0.4.3",
+    "semantic-text-splitter==0.27.0",
+]
+
 [dependency-groups]
 dev = [
     "httpx>=0.27,<1",
