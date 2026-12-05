@@ -7,6 +7,21 @@
 **Parent epic:** #17.
 **Labels / priority:** `priority:P1`, `type:enhancement`.
 
+## Maintained Chroma scope
+
+The owner authorized the maintained Chroma evidence service and read-only MCP
+integration on 2026-12-05, after the #20 ingestion and #23 evaluation
+closeouts. The [implementation packet](../superpowers/plans/2026-12-05-issue-021-chroma-mcp-implementation.md)
+governs this slice. The maintained application uses the same guarded
+retrieval through its local Python boundary and the agent-facing transport.
+Verification uses isolated synthetic Chroma stores, the #23 frozen evaluation,
+and independent MCP clients.
+
+The PostgreSQL successor, reciprocal .memory handoffs, production enrollment
+and the independent #2, #22, #27 and #25 gates stay governed by their existing
+plans. The historical dependencies and closure gate below apply to the
+PostgreSQL successor. The ledger records the maintained slice separately.
+
 ## Dependencies
 
 #21A begins only after `.memory` #5's immutable handoff for evidence search,

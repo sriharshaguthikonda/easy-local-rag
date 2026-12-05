@@ -348,3 +348,49 @@ issue_023_evaluation:
     verified: metadata
     recheck_after: 2027-06-05
     decision: Consider for multiple assessors. The application depends on a relevance workbench deployment outside the scope of the local runner.
+
+
+# Issue #21 maintained Chroma evidence and MCP
+# Vocabulary: tool discovery, subprocess transport, read-only tool registration,
+# vector database adapters, CLI and agent search parity, source hydration,
+# and bounded local retrieval. The second pass used local code search and
+# shared CLI/gRPC vocabulary and confirmed the shared-engine pattern.
+# GitHub repositories, code, issues, PRs and forks, npm, HN and the MCP
+# Registry were queried. ecosyste.ms returned 402 and was discarded. All
+# retained URLs below returned 200 on 2026-12-05.
+issue_021_maintained_chroma:
+  - name: Official MCP Python SDK
+    url: https://github.com/modelcontextprotocol/python-sdk
+    verified: live
+    recheck_after: 2027-03-05
+    decision: Reuse MCPServer and stdio from 2.3.0. A Windows subprocess round trip returned structured tool output through the official client. Keep framing and version negotiation in the SDK.
+  - name: Chroma MCP
+    url: https://raw.githubusercontent.com/chroma-core/chroma-mcp/main/src/chroma_mcp/server.py
+    verified: source
+    recheck_after: 2027-03-05
+    decision: Its tools accept collection names and query Chroma directly with caller text and filters. It also registers add and delete. The application's store identity, recovery, embedding and ranked-evidence services would be bypassed.
+  - name: Qdrant MCP
+    url: https://raw.githubusercontent.com/qdrant/mcp-server-qdrant/master/src/mcp_server_qdrant/mcp_server.py
+    verified: source
+    recheck_after: 2027-03-05
+    decision: Reuse the idea of omitting write registration. Its find handler delegates to a Qdrant connector and separate embedding provider, which cannot use the maintained Chroma store and guards.
+  - name: Semantic Search MCP
+    url: https://raw.githubusercontent.com/adborroto/semantic-search-mcp/main/src/mcp-server.js
+    verified: source
+    recheck_after: 2027-03-05
+    decision: Reuse the shared CLI and MCP search pattern. Its stdio server imports its own hybrid search and also exposes whole-file reads and indexing. Its LanceDB and SQLite data model would add a second index.
+  - name: OMRS LlamaIndex RAG MCP
+    url: https://github.com/cmdaltctr/llamaindex-rag-mcp
+    verified: metadata
+    recheck_after: 2027-03-05
+    decision: Its hybrid and Chroma options operate within a separate indexing and retrieval stack with independent embedding and fusion settings.
+  - name: OpenSearch MCP Server
+    url: https://github.com/opensearch-project/opensearch-mcp-server-py
+    verified: metadata
+    recheck_after: 2027-03-05
+    decision: Tool category selection is relevant for access design. The adapter depends on an OpenSearch deployment rather than the existing Chroma application.
+  - name: Veles
+    url: https://github.com/julymetodiev/Veles
+    verified: metadata
+    recheck_after: 2027-03-05
+    decision: Its CLI, MCP and gRPC runtime share one ranking engine. The Rust index, code-specific retrieval and separate embeddings would require replacing the maintained engine.
