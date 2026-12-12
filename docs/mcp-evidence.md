@@ -73,6 +73,37 @@ the example paths with your absolute checkout and corpus paths.
 }
 ```
 
+## LM Studio desktop
+
+In LM Studio, open **Program** → **Install** → **Edit mcp.json**. Merge the
+Windows `mcpServers` entry above into the existing file and keep a backup.
+For a demo, use a separate server name and a disposable Chroma store with
+synthetic documents. Start with lexical mode, which needs no embedding model.
+In a fresh chat, select a tool-capable local model and enable the server in
+the integrations menu. The desktop app starts the configured stdio process.
+[LM Studio MCP documentation](https://lmstudio.ai/docs/app/mcp)
+
+To verify retrieval, seed a document with a unique phrase and a known source
+filename. Ask the model to use `search_evidence` in lexical mode with
+`limit: 1` and return the phrase and filename. Give it a query that identifies
+the document without revealing either value. Check the saved model tool
+request, the evidence in the tool result, and the two values in the final
+answer.
+
+On 12 December 2026, LM Studio 0.4.30 on Windows and the local
+`ornith-1.5-35b-a3b-magicquant` model passed this check using Chroma 1.0.16
+and MCP 2.3.0. SQLite integrity and both synthetic evidence records passed
+checks after retrieval. A separate disposable-store run returned the expected
+hit and an empty result for an absent term. Among 20 SQLite tables compared,
+only Chroma's `acquire_write` table changed. Chroma can update its SQLite and
+HNSW files during evidence reads.
+
+Selected evidence excerpts become input to the chat's model and can be saved
+in LM Studio chat history. Use synthetic data until any production enrollment
+and data-handling requirements for the target collection are met. To roll
+back, disable the integration in the chat and remove only the demo entry
+from `mcp.json`. If the file has had no other edits, restore the backup.
+
 ## Tool: search_evidence
 
 One tool, read-only. Arguments:
