@@ -1,0 +1,3 @@
+[submodule "chroma-viewer"]
+	path = chroma-viewer
+	url = https://github.com/avantrio/chroma-viewer.git
