@@ -276,5 +276,15 @@ def main():
     return 0
 
 
+def cli(args):
+    if not args:
+        return main()
+    if args in (["--live-sync"], ["--enroll-monitor"]):
+        from live_monitor import main as live_main
+        return live_main(enroll=args[0] == "--enroll-monitor")
+    print("Expected --live-sync or --enroll-monitor, or no arguments for legacy HTML.", file=sys.stderr)
+    return 2
+
+
 if __name__ == "__main__":
-    raise SystemExit(main())
+    raise SystemExit(cli(sys.argv[1:]))

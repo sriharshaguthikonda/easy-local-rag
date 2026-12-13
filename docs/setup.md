@@ -370,6 +370,11 @@ application state. Schedule other native Chroma clients separately.
 
 ## 6. HTML watcher
 
+For continuous add-only HTML, text, Markdown and DOCX indexing into the
+explicitly enrolled original collection, follow the [live monitor guide](live-monitor.md).
+The Windows monitor batch file uses that mode. The no-argument Python
+examples below run the legacy HTML watcher against a scratch store.
+
 The watcher is a writer. Give it an existing directory, a Chroma destination,
 and a local Ollama server serving `mxbai-embed-large`. The watcher submits HTML
 chunks to that server. Set `OLLAMA_HOST` to the intended loopback endpoint

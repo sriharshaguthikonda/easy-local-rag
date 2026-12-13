@@ -34,3 +34,21 @@ candidates:
     verified: repository
     recheck_after: 2027-02-24
     fit: Proxy routing adds another process and expands the prompt handling boundary.
+
+watcher_reuse:
+  verified: 2026-12-13
+  recheck_after: 2027-03-13
+  discarded_urls: 0
+  scope: Incremental local document indexing, directory watchers and duplicate suppression
+  candidates:
+    - url: https://github.com/gorakhargosh/watchdog
+      fit: Existing dependency. PollingEmitter snapshots and diffs the tree but does not persist verified ingestion.
+    - url: https://github.com/samuelcolvin/watchfiles
+      fit: watchfiles/main.py groups events with debounce and step. Switching backends would still require a verified restart scan.
+    - url: https://github.com/run-llama/llama_index
+      fit: IngestionPipeline._handle_duplicates tracks hashes and _handle_upserts uses reference IDs. A second docstore would duplicate existing Chroma identity.
+    - url: https://github.com/langchain-ai/langchain
+      fit: Its indexing record manager would introduce another ownership and cleanup policy.
+    - url: https://github.com/deepset-ai/haystack
+      fit: A new document store abstraction would still need this project's existing collection and lock guards.
+  decision: Reuse the existing monitor, source parsers, SHA-256 IDs, local embedding checks and watcher_chunks. Reconcile stable snapshots for downtime and missed events. Keep managed sync and prune separate.

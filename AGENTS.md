@@ -49,3 +49,25 @@ directory. It indexes document text, so treat it as local corpus data. Its
 location, deletion procedure and privacy-safe benchmark commands are in
 [`docs/lexical-index.md`](docs/lexical-index.md). Do not add it, timing output,
 or real-store receipts to Git.
+
+## Delegation for live ingestion and MCP
+
+Use a local-only parent with one native Z Code Strata Qwen specialist at
+a time. Use the highest reasoning setting qualified for that route and an
+explicit wall deadline. Preserve the single-model queue. Count child
+inference, artifact acceptance, parent handoff and model restoration
+separately. Check partial files and provider receipts before one narrowed
+retry. Only sanitized public briefs can leave the machine.
+
+| Responsibility | Owner |
+| --- | --- |
+| Format inventory and prior art | Local research specialists, aggregate counts only |
+| File policy, scanning, launcher, tests | Local Python, Windows and test specialists in isolated workspaces |
+| Privacy and storage review | Local security specialist, then independent Ornith review |
+| Activation, live data access, verification, recovery and Git | Supervising operator |
+
+Workers do not delegate, write Git state, enable services, change live
+configuration or write production data. Keep source files, private paths,
+model conversations, health state and evidence receipts outside Git. Record
+why any supervisor implementation was necessary. Validate against a
+disposable store before enabling the [live monitor](docs/live-monitor.md).
