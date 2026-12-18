@@ -1,6 +1,7 @@
 import ast
 import io
 import json
+import subprocess
 import sys
 import types
 from pathlib import Path
@@ -292,6 +293,47 @@ def test_offline_search_parses_before_provider_or_collection_creation(monkeypatc
     )
     assert calls[0][0] == "collection"
     assert "Offline evidence" in output.getvalue()
+
+
+@pytest.mark.parametrize(("deadline", "code"), [
+    ("capture", "chroma_search_timeout"),
+    ("index", "chroma_search_timeout"),
+    ("process", "busy"),
+])
+def test_interactive_offline_search_reports_timeout(monkeypatch, deadline, code):
+    backend = _load_module(
+        monkeypatch, "groq_lama_chromadb_RAG_ETTS.py", "legacy_cli_timeout_under_test"
+    )
+    hybrid = chroma_hybrid_retrieval
+    output = io.StringIO()
+    replies = iter(("needle qqqq", "exit"))
+
+    def expire_capture(selection, **_options):
+        if deadline == "index":
+            raise hybrid._lexical_error(hybrid.lexical.LexicalIndexError("budget"), selection)
+        hybrid._check_time(0)
+
+    def run_child(args, *, input, timeout, **_options):
+        if deadline == "process":
+            raise subprocess.TimeoutExpired(args, timeout)
+        with monkeypatch.context() as child:
+            stdout = io.StringIO()
+            child.setattr(sys, "stdin", io.StringIO(input))
+            child.setattr(sys, "stdout", stdout)
+            child.setattr(hybrid, "_capture_selection", expire_capture)
+            hybrid._main()
+        return subprocess.CompletedProcess(args, 0, stdout.getvalue())
+
+    monkeypatch.setattr(hybrid.subprocess, "run", run_child)
+    assert backend.main(
+        [],
+        router_factory=lambda _: object(),
+        collection_opener=lambda *_: object(),
+        searcher=lambda *_args, **_options: hybrid._run_operation("capture", {}),
+        input_fn=lambda _: next(replies),
+        stdout=output,
+    ) == 0
+    assert output.getvalue().startswith(f"Offline search failed: {code}: ")
 
 
 def test_legacy_rewrite_uses_shared_router_and_keeps_original_query_on_404(monkeypatch):

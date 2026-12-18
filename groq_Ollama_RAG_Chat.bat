@@ -1,10 +1,6 @@
-
-
-
-cd C:/Windows_software/easy-local-rag
-
-
-c:/Windows_software/easy-local-rag/easyrag/Scripts/python.exe c:/Windows_software/easy-local-rag/groq_lama_chromadb_RAG_ETTS.py
-
-
+@echo off
+setlocal
+cd /d "%~dp0"
+"%~dp0easyrag\Scripts\python.exe" "%~dp0groq_lama_chromadb_RAG_ETTS.py"
+if errorlevel 1 pause
 

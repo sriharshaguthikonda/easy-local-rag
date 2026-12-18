@@ -58,6 +58,7 @@ def _error(code: str) -> types.CallToolResult:
     messages = {
         "invalid_arguments": "The evidence request arguments are invalid.",
         "busy": "An evidence retrieval is already in progress.",
+        "chroma_search_timeout": "Evidence retrieval exceeded its time limit.",
         "hybrid_unavailable": "Hybrid retrieval is not configured for this server.",
         "embedding_contract": "The collection and configured embedding model are incompatible.",
         "embedding_unavailable": "The local embedding provider is unavailable.",

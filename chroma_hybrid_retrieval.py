@@ -77,6 +77,7 @@ class ChromaAccessError(RetrievalError):
         "unavailable_store": "Chroma could not access the selected store. Check the local Chroma installation and store settings, then retry.",
         "permission": "Chroma cannot access the selected store. Check directory and database permissions, then retry.",
         "busy": "Timed out accessing the Chroma store. Let the other operation finish, then retry.",
+        "chroma_search_timeout": "The Chroma search exceeded its time limit.",
         "recovery_pending": "A Chroma ingestion recovery is pending. Run `python chroma_ingest.py recover --store PATH`, then retry.",
         "changed": "The selected Chroma store or collection changed. Reconnect to the intended collection and retry.",
     }
@@ -648,13 +649,14 @@ def _lexical_error(error, selection=None, *, lock_held=False):
         "oversized": "A Chroma chunk exceeds the lexical text limit.",
         "duplicate": "Chroma returned a duplicate eligible chunk ID.",
         "limit": "The Chroma lexical index exceeds its size limit.",
-        "budget": "The Chroma lexical index build exceeded its time limit.",
         "changed": "The Chroma store kept changing during retrieval.",
     }
     if error.reason in messages:
         return RetrievalError(messages[error.reason])
     if error.reason == "busy":
         return ChromaAccessError("busy")
+    if error.reason == "budget":
+        return ChromaAccessError("chroma_search_timeout")
     if error.reason == "missing":
         return ChromaAccessError("changed" if selection.get("expected_id") else "missing_collection")
     return RetrievalError("The Chroma lexical index could not be created or read.")
@@ -914,7 +916,7 @@ def _lexical_index(enabled):
 
 def _check_time(deadline):
     if time.monotonic() > deadline:
-        raise RetrievalError("The Chroma capture exceeded its time limit.")
+        raise ChromaAccessError("chroma_search_timeout")
 
 
 def _check_chunk_id(chunk_id):

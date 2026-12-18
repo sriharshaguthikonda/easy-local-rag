@@ -54,7 +54,7 @@ def test_the_index_directory_is_keyed_by_the_canonical_store_path(tmp_path):
     ("oversized", None, "A Chroma chunk exceeds the lexical text limit."),
     ("duplicate", None, "Chroma returned a duplicate eligible chunk ID."),
     ("limit", None, "The Chroma lexical index exceeds its size limit."),
-    ("budget", None, "The Chroma lexical index build exceeded its time limit."),
+    ("budget", "chroma_search_timeout", "The Chroma search exceeded its time limit."),
     ("changed", None, "The Chroma store kept changing during retrieval."),
     ("io", None, "The Chroma lexical index could not be created or read."),
     ("corrupt", None, "The Chroma lexical index could not be created or read."),
