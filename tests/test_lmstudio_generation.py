@@ -563,6 +563,64 @@ def enrolment(tmp_path, monkeypatch):
     return state
 
 
+@pytest.mark.parametrize("response", ["empty", "failure", "syntax", "duplicate", "length", "wrong_file"])
+def test_live_smoke_only_counts_an_explicit_abstention(
+    qapp, enrolment, monkeypatch, response,
+):
+    import test_lmstudio_live as smoke
+
+    enrolment.module.enrol()
+    record = enrolment.target
+    if response == "wrong_file":
+        record = record.with_name("other.json")
+        record.write_text("{}", encoding="utf-8")
+    monkeypatch.setenv("EASY_RAG_LMSTUDIO_ENROLMENT", str(record))
+    calls = []
+
+    def generate(self, **kwargs):
+        calls.append(True)
+        if response == "failure":
+            raise GenerationError("provider_error")
+        text = {"syntax": "invalid", "duplicate": '{"excerpts":[1],"excerpts":[]}'}.get(
+            response, ' { "excerpts" : [ ] } ',
+        )
+        return SimpleNamespace(text=text, finish_reason="length" if response == "length" else "stop")
+
+    monkeypatch.setattr(enrolment.module.LMStudioRouter, "generate", generate)
+    if response == "empty":
+        assert smoke._verify_fixture(monkeypatch, 1) == {"fixture": "insufficient", "pass": True}
+    else:
+        with pytest.raises(AssertionError):
+            smoke._verify_fixture(monkeypatch, 1)
+    assert calls == ([] if response == "wrong_file" else [True])
+
+
+@pytest.mark.parametrize("case_index", [0, 2])
+@pytest.mark.parametrize("extra_quote", [False, True])
+def test_live_smoke_accepts_only_the_expected_excerpt(
+    qapp, enrolment, monkeypatch, case_index, extra_quote,
+):
+    import test_lmstudio_live as smoke
+
+    enrolment.module.enrol()
+    monkeypatch.setenv("EASY_RAG_LMSTUDIO_ENROLMENT", str(enrolment.target))
+    fixtures = json.loads(Path(__file__).with_name("lmstudio_smoke_fixtures.json").read_text(encoding="utf-8"))
+    row = fixtures["cases"][case_index]
+    excerpts = [{"alias": 1, "quote": row["expected_quote"]}]
+    if extra_quote:
+        excerpts.append({"alias": 1, "quote": "Atlas"})
+
+    def generate(self, **kwargs):
+        return SimpleNamespace(text=json.dumps({"excerpts": excerpts}), finish_reason="stop")
+
+    monkeypatch.setattr(enrolment.module.LMStudioRouter, "generate", generate)
+    if extra_quote:
+        with pytest.raises(AssertionError):
+            smoke._verify_fixture(monkeypatch, case_index)
+    else:
+        assert smoke._verify_fixture(monkeypatch, case_index) == {"fixture": row["id"], "pass": True}
+
+
 def test_without_an_enrolment_the_router_reports_no_provider(enrolment):
     import generation_models
 
