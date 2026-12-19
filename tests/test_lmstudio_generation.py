@@ -689,6 +689,33 @@ def test_an_existing_enrolment_is_replaced_only_on_request(enrolment):
     assert (state, deployment.instance_reference) == ("ready", "reloaded-instance")
 
 
+def test_reenrol_preserves_unrelated_files_and_prior_record_on_failure(enrolment, monkeypatch):
+    first = enrolment.module.enrol()
+    sibling = enrolment.target.with_suffix(".tmp")
+    sibling.write_text("unrelated", encoding="utf-8")
+
+    def deny_replace(*_args):
+        raise PermissionError("sensitive-path")
+
+    monkeypatch.setattr(os, "replace", deny_replace)
+    with pytest.raises(GenerationError) as failure:
+        enrolment.module.enrol(replace=True)
+    assert "sensitive-path" not in str(failure.value)
+    assert json.loads(enrolment.target.read_text(encoding="utf-8")) == first
+    assert sibling.read_text(encoding="utf-8") == "unrelated"
+    assert set(enrolment.target.parent.iterdir()) == {sibling, enrolment.target}
+
+
+def test_enrol_reports_a_blocked_state_directory_without_its_path(enrolment, monkeypatch, capsys):
+    blocked = enrolment.receipt.parent / "blocked-state"
+    blocked.touch()
+    monkeypatch.setattr(enrolment.module, "state_directory", lambda: blocked)
+    assert enrolment.module._main(["--enrol"]) == 1
+    output = capsys.readouterr()
+    assert not output.err and blocked.name not in output.out
+    assert json.loads(output.out)["code"] == "provider_error"
+
+
 @pytest.mark.parametrize("problem", ["other_instance", "no_preparation", "other_context", "wrong_target", None])
 def test_control_receipt_must_match_inspected_instance(enrolment, monkeypatch, tmp_path, problem):
     module = enrolment.module

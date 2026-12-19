@@ -16,6 +16,7 @@ import threading
 import time
 from contextlib import contextmanager
 from dataclasses import dataclass
+from tempfile import TemporaryDirectory
 
 from generation_models import (
     GenerationError, GenerationProfile, _GenerationRouter,
@@ -242,18 +243,22 @@ def enrol(*, replace=False):
         raise _fail("model_unavailable", "The loaded LM Studio model does not match the reviewed calibration.")
     _control_prediction(deployment)
     target = state_directory() / _ENROLMENT_FILE
-    target.parent.mkdir(parents=True, exist_ok=True)
     text = json.dumps(record, indent=1, sort_keys=True) + "\n"
     try:
+        target.parent.mkdir(parents=True, exist_ok=True)
         if replace:
-            temporary = target.with_suffix(".tmp")
-            temporary.write_text(text, encoding="utf-8")
-            os.replace(temporary, target)
+            with TemporaryDirectory(dir=target.parent) as directory:
+                temporary = Path(directory) / target.name
+                temporary.write_text(text, encoding="utf-8")
+                os.replace(temporary, target)
         else:
-            with target.open("x", encoding="utf-8") as file:
-                file.write(text)
+            try:
+                with target.open("x", encoding="utf-8") as file:
+                    file.write(text)
+            except FileExistsError:
+                raise _fail("resource_busy", "An LM Studio enrolment already exists. Remove it or re-enrol.") from None
     except OSError:
-        raise _fail("resource_busy", "An LM Studio enrolment already exists. Remove it or re-enrol.") from None
+        raise _fail("provider_error", "Could not save the local LM Studio enrolment.") from None
     return record
 
 
