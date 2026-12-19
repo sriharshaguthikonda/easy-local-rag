@@ -376,7 +376,7 @@ def test_failure_or_slot_contention_uses_one_local_attempt(deployment, busy):
     assert session.released is not busy
 
 
-@pytest.mark.parametrize("answer", ["valid", "translated", "off", "search"])
+@pytest.mark.parametrize("answer", ["valid", "enrolled", "mismatch", "translated", "off", "search"])
 def test_qt_uses_structural_validator_and_never_falls_back(qapp, request, monkeypatch, answer):
     import generation_models
     from GUI_context import rewrite_input_and_generate_synonyms
@@ -391,14 +391,18 @@ def test_qt_uses_structural_validator_and_never_falls_back(qapp, request, monkey
                 "generation_router": SimpleNamespace(generate=cloud_or_other),
                 "system_message": SYSTEM["content"],
                 "generation_max_output_tokens": 12, "just_search": answer == "search"}
+    if answer == "enrolled":
+        settings["lmstudio_model"] = ""
+    elif answer == "mismatch":
+        settings["lmstudio_model"] = "other-model"
     session = None
-    if answer in {"valid", "translated"}:
+    if answer in {"valid", "enrolled", "mismatch", "translated"}:
         from lmstudio_generation import LMStudioRouter
 
         deployment = request.getfixturevalue("deployment")
         session = Session(deployment)
         session.terminal["text"] = json.dumps({"excerpts": [
-            {"alias": 1, "quote": "Atlas: π blue." if answer == "valid" else "Atlas: pi blue."}
+            {"alias": 1, "quote": "Atlas: π blue." if answer != "translated" else "Atlas: pi blue."}
         ]})
         settings["generation_router_lmstudio"] = LMStudioRouter(deployment, session_factory=session.open)
     assert rewrite_input_and_generate_synonyms(settings, "original") == ("original", {})
@@ -414,11 +418,15 @@ def test_qt_uses_structural_validator_and_never_falls_back(qapp, request, monkey
         assert not results and not sink
         return
     expected = {"valid": AnswerStatus.STRUCTURALLY_VALIDATED,
+                "enrolled": AnswerStatus.STRUCTURALLY_VALIDATED,
+                "mismatch": AnswerStatus.PROVIDER_FAILED,
                 "translated": AnswerStatus.INVALID_RESPONSE,
                 "off": AnswerStatus.PROVIDER_FAILED}[answer]
     assert results[0].status == expected, session.requests if session else None
     assert results[0].provider == "lmstudio"
-    assert bool(sink) is (answer == "valid")
+    assert bool(sink) is (answer in {"valid", "enrolled"})
+    if answer == "mismatch":
+        assert not session.used
 
 
 @pytest.mark.parametrize("case_index", [0, 1, 2])

@@ -111,6 +111,12 @@ class ChatWorker(QThread):
         router = self._router_from_settings()
         provider = self.settings.get("generation_provider", "groq")
         preferred = self._preferred_model()
+        if provider == "lmstudio" and preferred in (None, ""):
+            # The Qt selector chooses the provider. Only an explicit enrolment
+            # can supply its single eligible model when no saved pin exists.
+            profiles = router.catalogue()
+            if len(profiles) == 1:
+                preferred = profiles[0].id
         max_output = int(self.settings.get("generation_max_output_tokens", 1024))
         options = dict(self.settings.get("generation_options", {}) or {})
         options.pop("text_only", None)
