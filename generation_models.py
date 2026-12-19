@@ -1756,10 +1756,14 @@ def ollama_router(
 
 
 def lmstudio_router():
-    """Return the maintained Qt local router with deployment enrolment disabled."""
-    from lmstudio_generation import LMStudioRouter
+    """Return the maintained Qt local router, bound to the local enrolment when one is valid.
 
-    return LMStudioRouter()
+    Without a valid enrolment the router has no deployment and reports an
+    unavailable provider, exactly as before.
+    """
+    from lmstudio_generation import LMStudioRouter, enrolled_deployment
+
+    return LMStudioRouter(enrolled_deployment())
 
 
 __all__ = [

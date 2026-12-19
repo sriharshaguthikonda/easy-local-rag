@@ -610,7 +610,7 @@ def test_status_cli_resolves_a_valid_enrolment(enrolled_record, tmp_path, monkey
     with pytest.raises(SystemExit) as status:
         runpy.run_path(str(script), run_name="__main__")
     assert status.value.code == 0
-    assert json.loads(capsys.readouterr().out) == {"state": "ready"}
+    assert json.loads(capsys.readouterr().out) == {"state": "ready", "smoke_passed": False}
 
 
 def test_enrol_binds_the_reviewed_calibration_to_the_live_instance(enrolment):
@@ -625,6 +625,35 @@ def test_enrol_binds_the_reviewed_calibration_to_the_live_instance(enrolment):
     assert deployment.no_truncation_evidence_sha256 == hashlib.sha256(enrolment.receipt.read_bytes()).hexdigest()
     profile, = enrolment.module.LMStudioRouter(deployment).catalogue()
     assert (profile.id, profile.context_tokens, profile.output_tokens) == (MODEL, 2048, 16)
+
+
+@pytest.mark.parametrize("problem", [
+    None, "absent", "empty", "failed", "duplicate", "malformed", "wrong_budget", "wrong_fixtures",
+])
+def test_gui_requires_matching_three_fixture_results(enrolment, problem):
+    import generation_models
+
+    runs = [{"fixture": name, "pass": True}
+            for name in ("answerable", "insufficient", "quoted-instruction")]
+    smoke = {"fixtures": "tests/lmstudio_smoke_fixtures.json", "maxOutputTokens": 16, "runs": runs}
+    if problem == "empty":
+        runs.clear()
+    elif problem == "failed":
+        runs[1]["pass"] = False
+    elif problem == "duplicate":
+        runs[1] = runs[0]
+    elif problem == "malformed":
+        runs[1]["pass"] = "true"
+    elif problem == "wrong_budget":
+        smoke["maxOutputTokens"] = 1
+    elif problem == "wrong_fixtures":
+        smoke["fixtures"] = "other.json"
+    if problem != "absent":
+        enrolment.receipt.write_text(json.dumps({"runtime": RUNTIME, "liveSmoke": smoke}), encoding="utf-8")
+    enrolment.module.enrol()
+    assert enrolment.module.enrolment()[1] == "ready"  # Direct fixture verification remains possible.
+    models = [profile.id for profile in generation_models.lmstudio_router().catalogue()]
+    assert models == ([MODEL] if problem is None else [])
 
 
 def test_enrolment_is_stale_when_the_reviewed_evidence_changes(enrolment):

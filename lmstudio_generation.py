@@ -73,7 +73,8 @@ def reviewed_binding():
     files, so a recalibration makes an older enrolment stale.
     """
     try:
-        runtime = json.loads(_RECEIPT.read_bytes())["runtime"]
+        receipt = _RECEIPT.read_bytes()
+        runtime = json.loads(receipt)["runtime"]
         highest = runtime["highestPassingTotal"]
         binding = dict(
             model_id=runtime["model"], context_tokens=runtime["reportedContext"],
@@ -82,7 +83,7 @@ def reviewed_binding():
             framing_max=runtime["framingMax"],
             calibrated_context=highest if highest > runtime["calibratedDefault"] else None,
             evidence_sha256=_file_digest(_ANALYSIS),
-            no_truncation_evidence_sha256=_file_digest(_RECEIPT),
+            no_truncation_evidence_sha256=hashlib.sha256(receipt).hexdigest(),
         )
     except (OSError, ValueError, KeyError, TypeError):
         return None
@@ -222,12 +223,35 @@ def enrolment():
     return (deployment, "ready") if deployment.valid() else (None, "stale")
 
 
-def enrolled_deployment():
-    """Return the enrolled deployment, or None so the router reports an unavailable provider."""
+def _smoke_passed(receipt_digest, output_tokens):
+    """Check the three Qt outcomes in the same receipt as the local binding."""
     try:
-        return enrolment()[0]
+        raw = _RECEIPT.read_bytes()
+        if hashlib.sha256(raw).hexdigest() != receipt_digest:
+            return False
+        smoke = json.loads(raw)["liveSmoke"]
+        runs = smoke["runs"]
+        required = {"answerable", "insufficient", "quoted-instruction"}
+        return (
+            smoke["fixtures"] == "tests/lmstudio_smoke_fixtures.json"
+            and smoke["maxOutputTokens"] == output_tokens
+            and isinstance(runs, list) and len(runs) == len(required)
+            and all(row["pass"] is True for row in runs)
+            and {row["fixture"] for row in runs} == required
+        )
+    except (OSError, ValueError, KeyError, TypeError):
+        return False
+
+
+def enrolled_deployment():
+    """Expose only an enrolled deployment with reviewed Qt smoke evidence."""
+    try:
+        deployment, _ = enrolment()
+        if deployment and _smoke_passed(deployment.no_truncation_evidence_sha256, deployment.output_tokens):
+            return deployment
     except Exception:
         return None
+    return None
 
 
 def enrol(*, replace=False):
@@ -265,16 +289,17 @@ def enrol(*, replace=False):
 def _main(argv=None):
     arguments = sys.argv[1:] if argv is None else argv
     try:
-        if arguments == ["--enrol"]:
-            record = enrol()
-            print(json.dumps({"state": "ready", "model_id": record["model_id"]}))
-            return 0
-        if arguments == ["--re-enrol"]:
-            record = enrol(replace=True)
-            print(json.dumps({"state": "ready", "model_id": record["model_id"]}))
+        if arguments in (["--enrol"], ["--re-enrol"]):
+            record = enrol(replace=arguments == ["--re-enrol"])
+            passed = _smoke_passed(record["no_truncation_evidence_sha256"], record["output_tokens"])
+            print(json.dumps({"state": "ready", "model_id": record["model_id"], "smoke_passed": passed}))
             return 0
         if arguments == ["--status"]:
-            print(json.dumps({"state": enrolment()[1]}))
+            deployment, state = enrolment()
+            passed = deployment is not None and _smoke_passed(
+                deployment.no_truncation_evidence_sha256, deployment.output_tokens,
+            )
+            print(json.dumps({"state": state, "smoke_passed": passed}))
             return 0
     except GenerationError as error:
         print(json.dumps({"state": "failed", "code": error.code, "message": str(error)}))
