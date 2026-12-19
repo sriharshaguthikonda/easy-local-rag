@@ -554,6 +554,7 @@ def enrolment(tmp_path, monkeypatch):
     def control(_deployment):
         state.controls.append(True)
 
+    state.loaded_identity = module.loaded_identity
     monkeypatch.setattr(module, "loaded_identity", loaded)
     state.control_prediction = module._control_prediction
     monkeypatch.setattr(module, "_control_prediction", control)
@@ -850,6 +851,36 @@ def test_a_malformed_enrolment_file_is_unenrolled(enrolment, content):
     enrolment.target.write_text(content, encoding="utf-8")
 
     assert enrolment.module.enrolment() == (None, "unenrolled")
+
+
+@pytest.mark.parametrize("source", ["record", "receipt", "metadata", "control"])
+def test_cli_rejects_excessive_json_nesting_without_a_traceback(
+    enrolment, tmp_path, monkeypatch, capsys, source,
+):
+    module = enrolment.module
+    nested = "[" * (sys.getrecursionlimit() + 1) + "]" * (sys.getrecursionlimit() + 1)
+    if source == "record":
+        enrolment.target.parent.mkdir(parents=True)
+        enrolment.target.write_text(nested, encoding="utf-8")
+        assert module._main(["--status"]) == 0
+        assert json.loads(capsys.readouterr().out) == {"state": "unenrolled", "smoke_passed": False}
+        return
+    if source == "receipt":
+        enrolment.receipt.write_text(nested, encoding="utf-8")
+        assert not module._smoke_passed(digest(nested), 16)
+    else:
+        if source == "metadata":
+            monkeypatch.setattr(module, "loaded_identity", enrolment.loaded_identity)
+        else:
+            monkeypatch.setattr(module, "_control_prediction", enrolment.control_prediction)
+        monkeypatch.setattr(module, "_runtime_environment", lambda: (tmp_path, tmp_path, tmp_path, {}))
+        monkeypatch.setattr(module, "_run_runtime", lambda *a, **kw: SimpleNamespace(stdout=nested, returncode=0))
+    assert module._main(["--enrol"]) == 1
+    error = json.loads(capsys.readouterr().out)
+    assert error["state"] == "failed"
+    assert error["code"] == {"receipt": "provider_error", "metadata": "model_unavailable",
+                              "control": "incomplete"}[source]
+    assert not enrolment.target.exists()
 
 
 @pytest.mark.parametrize("missing", ["generationMarker", "model"])

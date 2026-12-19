@@ -85,7 +85,7 @@ def reviewed_binding():
             evidence_sha256=_file_digest(_ANALYSIS),
             no_truncation_evidence_sha256=hashlib.sha256(receipt).hexdigest(),
         )
-    except (OSError, ValueError, KeyError, TypeError):
+    except (OSError, ValueError, KeyError, TypeError, RecursionError):
         return None
     if not all(isinstance(binding[key], str) and binding[key] for key in (
         "model_id", "generation_marker", "render_probe_sha256", "evidence_sha256",
@@ -133,7 +133,7 @@ def loaded_identity(model_id):
         loaded = json.loads(completed.stdout.strip().splitlines()[-1])
         identity, context = loaded["identity"], loaded["context"]
         instance = identity["instanceReference"]
-    except (ValueError, IndexError, KeyError, TypeError):
+    except (ValueError, IndexError, KeyError, TypeError, RecursionError):
         raise _fail("model_unavailable", "The enrolled LM Studio model is not loaded.") from None
     if (completed.returncode != 0 or not isinstance(instance, str) or not instance
             or type(context) is not int or context <= 0):
@@ -166,7 +166,7 @@ def _control_prediction(deployment):
     for line in completed.stdout.splitlines():
         try:
             result = json.loads(line)
-        except ValueError:
+        except (ValueError, RecursionError):
             continue
         if isinstance(result, dict) and result.get("phase") in ("prepared", "complete"):
             frames.append(result)
@@ -182,7 +182,7 @@ def _control_prediction(deployment):
 def _read_enrolment():
     try:
         record = json.loads((state_directory() / _ENROLMENT_FILE).read_bytes())
-    except (OSError, ValueError):
+    except (OSError, ValueError, RecursionError):
         return None
     if not isinstance(record, dict) or record.get("schema") != _ENROLMENT_SCHEMA:
         return None
@@ -239,7 +239,7 @@ def _smoke_passed(receipt_digest, output_tokens):
             and all(row["pass"] is True for row in runs)
             and {row["fixture"] for row in runs} == required
         )
-    except (OSError, ValueError, KeyError, TypeError):
+    except (OSError, ValueError, KeyError, TypeError, RecursionError):
         return False
 
 
