@@ -11,6 +11,7 @@ import queue
 import re
 import shutil
 import subprocess
+import sys
 import threading
 import time
 from contextlib import contextmanager
@@ -43,12 +44,162 @@ def _sha256(value):
     return hashlib.sha256(value.encode("utf-8")).hexdigest()
 
 
+_ENROLMENT_SCHEMA = 1
+_ENROLMENT_FILE = "enrolled.json"
+_RECEIPT = _RUNTIME_DIR / "context-calibration.json"
+_ANALYSIS = _RUNTIME_DIR / "installed-runtime-verification.md"
+_FOREMAN_SLOTS = Path("C:/AI/foreman/Claude/runs/local.slots")
+_IDENTITY_FIELDS = (("modelKey", "model_key"), ("path", "model_path"), ("sizeBytes", "size_bytes"))
+
+
+def state_directory():
+    """Per-account enrolment state, kept beside the monitor's own state."""
+    root = Path(
+        os.environ.get("LOCALAPPDATA") or os.environ.get("XDG_STATE_HOME")
+        or (Path.home() / ".local" / "state")
+    )
+    return root / "easy-local-rag" / "lmstudio"
+
+
+def _file_digest(path):
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def reviewed_binding():
+    """Return the deployment fields the reviewed calibration in this checkout supports.
+
+    The evidence digests tie an enrolment to the exact receipt and analysis
+    files, so a recalibration makes an older enrolment stale.
+    """
+    try:
+        runtime = json.loads(_RECEIPT.read_bytes())["runtime"]
+        highest = runtime["highestPassingTotal"]
+        binding = dict(
+            model_id=runtime["model"], context_tokens=runtime["reportedContext"],
+            output_tokens=runtime["outputReserve"], generation_marker=runtime["generationMarker"],
+            render_probe_sha256=runtime["renderProbeSha256"], framing_min=runtime["framingMin"],
+            framing_max=runtime["framingMax"],
+            calibrated_context=highest if highest > runtime["calibratedDefault"] else None,
+            evidence_sha256=_file_digest(_ANALYSIS),
+            no_truncation_evidence_sha256=_file_digest(_RECEIPT),
+        )
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    if not all(isinstance(binding[key], str) and binding[key] for key in (
+        "model_id", "generation_marker", "render_probe_sha256", "evidence_sha256",
+    )) or not _safe_model_id(binding["model_id"]) == binding["model_id"]:
+        return None
+    if not all(type(binding[key]) is int for key in (
+        "context_tokens", "output_tokens", "framing_min", "framing_max",
+    )) or not (binding["calibrated_context"] is None or type(binding["calibrated_context"]) is int):
+        return None
+    return binding
+
+
+def _runtime_environment():
+    git_bash = Path(os.environ.get("ProgramFiles", "C:/Program Files")) / "Git/bin/bash.exe"
+    node, lms = shutil.which("node"), shutil.which("lms")
+    if (os.name != "nt" or not git_bash.is_file() or not node or not lms
+            or os.environ.get("LOCAL_SLOTS_DIR") or not _FOREMAN_SLOTS.is_dir()):
+        raise _fail("provider_error", "The optional LM Studio runtime or shared Foreman slot is unavailable.")
+    env = {key: value for key, value in os.environ.items()
+           if not key.upper().startswith(("NODE_", "BASH_ENV", "ENV", "NPM_", "GIT_CONFIG"))
+           and "PROXY" not in key.upper() and not key.upper().endswith(("_KEY", "_TOKEN"))}
+    env["MSYS2_ARG_CONV_EXCL"] = "*"
+    return git_bash, Path(node), Path(lms), env
+
+
+def _run_runtime(command, env, *, timeout):
+    try:
+        return subprocess.run(
+            command, cwd=_RUNTIME_DIR, env=env, capture_output=True, text=True, encoding="utf-8",
+            errors="replace", timeout=timeout, creationflags=subprocess.CREATE_NO_WINDOW,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        raise _fail("model_unavailable", "The optional LM Studio runtime did not answer.") from None
+
+
+def loaded_identity(model_id):
+    """Return the live identity and loaded context of one model through the reviewed probe."""
+    git_bash, node, lms, env = _runtime_environment()
+    env["EASY_RAG_LMSTUDIO_MODEL"] = model_id
+    completed = _run_runtime(
+        [node.as_posix(), "--conditions=browser", (_RUNTIME_DIR / "context_probe.mjs").as_posix(), "--metadata"],
+        env, timeout=30,
+    )
+    try:
+        loaded = json.loads(completed.stdout.strip().splitlines()[-1])
+        identity, context = loaded["identity"], loaded["context"]
+        instance = identity["instanceReference"]
+    except (ValueError, IndexError, KeyError, TypeError):
+        raise _fail("model_unavailable", "The enrolled LM Studio model is not loaded.") from None
+    if (completed.returncode != 0 or not isinstance(instance, str) or not instance
+            or type(context) is not int or context <= 0):
+        raise _fail("model_unavailable", "The enrolled LM Studio model is not loaded.")
+    return identity, context
+
+
+def _read_enrolment():
+    try:
+        record = json.loads((state_directory() / _ENROLMENT_FILE).read_bytes())
+    except (OSError, ValueError):
+        return None
+    if not isinstance(record, dict) or record.get("schema") != _ENROLMENT_SCHEMA:
+        return None
+    if not all(isinstance(record.get(key), str) and record[key] for key in (
+        "model_id", "model_key", "model_path",
+    )) or type(record.get("size_bytes")) is not int or record["size_bytes"] <= 0:
+        return None
+    return record
+
+
+def enrolment():
+    """Return ``(deployment, state)`` for the local enrolment.
+
+    States are ``ready``, ``unenrolled``, ``stale`` when the reviewed
+    calibration changed, ``not_loaded`` and ``identity_changed``. Every
+    failure returns no deployment.
+    """
+    record = _read_enrolment()
+    if record is None:
+        return None, "unenrolled"
+    binding = reviewed_binding()
+    if binding is None or any(record.get(key) != value for key, value in binding.items()):
+        return None, "stale"
+    try:
+        identity, context = loaded_identity(record["model_id"])
+    except GenerationError:
+        return None, "not_loaded"
+    if (identity.get("identifier") != record["model_id"] or identity.get("format") != "gguf"
+            or identity.get("deviceIdentifier") is not None or context != record["context_tokens"]
+            or any(identity.get(live) != record[key] for live, key in _IDENTITY_FIELDS)):
+        return None, "identity_changed"
+    deployment = Deployment(
+        instance_reference=identity["instanceReference"], **binding,
+        model_key=record["model_key"], model_path=record["model_path"], size_bytes=record["size_bytes"],
+    )
+    return (deployment, "ready") if deployment.valid() else (None, "stale")
+
+
+def _main(argv=None):
+    arguments = sys.argv[1:] if argv is None else argv
+    try:
+        if arguments == ["--status"]:
+            print(json.dumps({"state": enrolment()[1]}))
+            return 0
+    except GenerationError as error:
+        print(json.dumps({"state": "failed", "code": error.code, "message": str(error)}))
+        return 1
+    print("Usage: python lmstudio_generation.py --status", file=sys.stderr)
+    return 2
+
+
 @dataclass(frozen=True, slots=True)
 class Deployment:
     """A binding derived from reviewed local runtime evidence.
 
-    The normal app factory supplies no deployment. Only the separately
-    approved smoke process may inject this type until enrolment is approved.
+    The router validates this binding before sending a request to the
+    instance identified by the current local probe.
     """
 
     model_id: str
@@ -209,20 +360,11 @@ class _Bridge:
 @contextmanager
 def _native_session(deployment, cancelled):
     _raise_if_cancelled(cancelled)
-    git_bash = Path(os.environ.get("ProgramFiles", "C:/Program Files")) / "Git/bin/bash.exe"
-    node, lms = shutil.which("node"), shutil.which("lms")
-    foreman = Path("C:/AI/foreman/Claude/runs/local.slots")
-    if (os.name != "nt" or not git_bash.is_file() or not node or not lms
-            or os.environ.get("LOCAL_SLOTS_DIR") or not foreman.is_dir()):
-        raise _fail("provider_error", "The optional LM Studio runtime or shared Foreman slot is unavailable.")
-    env = {key: value for key, value in os.environ.items()
-           if not key.upper().startswith(("NODE_", "BASH_ENV", "ENV", "NPM_", "GIT_CONFIG"))
-           and "PROXY" not in key.upper() and not key.upper().endswith(("_KEY", "_TOKEN"))}
-    env["MSYS2_ARG_CONV_EXCL"] = "*"
+    git_bash, node, lms, env = _runtime_environment()
     process = subprocess.Popen(
         [str(git_bash), "--noprofile", "--norc", (_RUNTIME_DIR / "lease.sh").as_posix(),
-         foreman.as_posix(), Path(node).as_posix(), (_RUNTIME_DIR / "bridge.mjs").as_posix(),
-         Path(lms).as_posix()],
+         _FOREMAN_SLOTS.as_posix(), node.as_posix(), (_RUNTIME_DIR / "bridge.mjs").as_posix(),
+         lms.as_posix()],
         cwd=_RUNTIME_DIR, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
         stderr=subprocess.DEVNULL, creationflags=subprocess.CREATE_NO_WINDOW,
     )
@@ -383,3 +525,7 @@ class LMStudioRouter(_GenerationRouter):
         ):
             raise _fail("invalid_response", "LM Studio completion receipts did not match admission.")
         return answer, profile.id, {"input_tokens": prompt_tokens, "output_tokens": output_tokens}, "stop"
+
+
+if __name__ == "__main__":
+    sys.exit(_main())

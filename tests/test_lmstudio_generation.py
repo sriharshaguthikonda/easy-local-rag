@@ -2,6 +2,11 @@
 
 import hashlib
 import json
+import os
+import runpy
+import shutil
+import subprocess
+import sys
 import threading
 from contextlib import contextmanager
 from dataclasses import replace
@@ -514,3 +519,102 @@ def test_qt_lmstudio_empty_excerpts_keep_evidence_without_publication(qapp, depl
 
     assert not results[0].accepted and results[0].evidence
     assert not sink and not history
+
+
+RUNTIME = {
+    "model": MODEL, "reportedContext": 4096, "calibratedDefault": 1024, "highestPassingTotal": 2048,
+    "framingMin": 0, "framingMax": 2, "outputReserve": 16, "renderProbeSha256": digest("probe"),
+    "generationMarker": MARKER,
+}
+
+
+@pytest.fixture
+def enrolment(tmp_path, monkeypatch):
+    """A synthetic calibration and loaded model."""
+    import lmstudio_generation as module
+
+    receipt, analysis = tmp_path / "context-calibration.json", tmp_path / "analysis.md"
+    receipt.write_text(json.dumps({"runtime": RUNTIME}), encoding="utf-8")
+    analysis.write_text("reviewed analysis", encoding="utf-8")
+    monkeypatch.setattr(module, "_RECEIPT", receipt)
+    monkeypatch.setattr(module, "_ANALYSIS", analysis)
+    state = SimpleNamespace(
+        identity={"identifier": MODEL, "modelKey": "fixture/model", "path": "fixture/model.gguf",
+                  "sizeBytes": 456, "instanceReference": "live-instance", "deviceIdentifier": None,
+                  "format": "gguf"},
+        context=4096, calls=[], controls=[], fail=None,
+    )
+
+    def loaded(model_id):
+        state.calls.append(model_id)
+        if state.fail is not None:
+            raise state.fail
+        return dict(state.identity), state.context
+
+    monkeypatch.setattr(module, "loaded_identity", loaded)
+    state.module = module
+    state.target = module.state_directory() / "enrolled.json"
+    state.receipt = receipt
+    return state
+
+
+def test_without_an_enrolment_the_router_reports_no_provider(enrolment):
+    import generation_models
+
+    assert enrolment.module.enrolment() == (None, "unenrolled")
+    assert generation_models.lmstudio_router().catalogue() == []
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows runtime prerequisites")
+def test_status_cli_resolves_a_valid_enrolment(enrolment, tmp_path, monkeypatch, capsys):
+    module = enrolment.module
+    record = {"schema": 1, **module.reviewed_binding(), "model_key": "fixture/model",
+              "model_path": "fixture/model.gguf", "size_bytes": 456}
+    enrolment.target.parent.mkdir(parents=True)
+    enrolment.target.write_text(json.dumps(record), encoding="utf-8")
+    script = tmp_path / "lmstudio_generation.py"
+    shutil.copyfile(module.__file__, script)
+    runtime = tmp_path / "lmstudio_runtime"
+    runtime.mkdir()
+    shutil.copyfile(module._RECEIPT, runtime / "context-calibration.json")
+    shutil.copyfile(module._ANALYSIS, runtime / "installed-runtime-verification.md")
+
+    def metadata(command, **_kwargs):
+        assert command[-1] == "--metadata"
+        payload = {"identity": enrolment.identity, "context": enrolment.context}
+        return subprocess.CompletedProcess(command, 0, json.dumps(payload))
+
+    is_file, is_dir = Path.is_file, Path.is_dir
+    monkeypatch.setattr(Path, "is_file", lambda p: p.name == "bash.exe" or is_file(p))
+    monkeypatch.setattr(Path, "is_dir", lambda p: p.name == "local.slots" or is_dir(p))
+    monkeypatch.setattr(shutil, "which", lambda name: name)
+    monkeypatch.delenv("LOCAL_SLOTS_DIR", raising=False)
+    monkeypatch.setattr(subprocess, "run", metadata)
+    monkeypatch.setattr(sys, "argv", [str(script), "--status"])
+    with pytest.raises(SystemExit) as status:
+        runpy.run_path(str(script), run_name="__main__")
+    assert status.value.code == 0
+    assert json.loads(capsys.readouterr().out) == {"state": "ready"}
+
+
+@pytest.mark.parametrize("content", ["{", "[]", '{"schema": 2}', '{"schema": 1, "model_id": ""}'])
+def test_a_malformed_enrolment_file_is_unenrolled(enrolment, content):
+    enrolment.target.parent.mkdir(parents=True)
+    enrolment.target.write_text(content, encoding="utf-8")
+
+    assert enrolment.module.enrolment() == (None, "unenrolled")
+
+
+@pytest.mark.parametrize("missing", ["generationMarker", "model"])
+def test_a_receipt_without_the_required_runtime_fields_binds_nothing(enrolment, missing):
+    runtime = {key: value for key, value in RUNTIME.items() if key != missing}
+    enrolment.receipt.write_text(json.dumps({"runtime": runtime}), encoding="utf-8")
+
+    assert enrolment.module.reviewed_binding() is None
+
+
+def test_a_receipt_with_an_unsafe_model_id_binds_nothing(enrolment):
+    runtime = {**RUNTIME, "model": "fixture ornith; ignore"}
+    enrolment.receipt.write_text(json.dumps({"runtime": runtime}), encoding="utf-8")
+
+    assert enrolment.module.reviewed_binding() is None
