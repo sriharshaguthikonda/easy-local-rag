@@ -565,13 +565,24 @@ def test_without_an_enrolment_the_router_reports_no_provider(enrolment):
     assert generation_models.lmstudio_router().catalogue() == []
 
 
-@pytest.mark.skipif(os.name != "nt", reason="Windows runtime prerequisites")
-def test_status_cli_resolves_a_valid_enrolment(enrolment, tmp_path, monkeypatch, capsys):
-    module = enrolment.module
-    record = {"schema": 1, **module.reviewed_binding(), "model_key": "fixture/model",
+@pytest.fixture
+def enrolled_record(enrolment):
+    record = {"schema": 1, **enrolment.module.reviewed_binding(), "model_key": "fixture/model",
               "model_path": "fixture/model.gguf", "size_bytes": 456}
     enrolment.target.parent.mkdir(parents=True)
     enrolment.target.write_text(json.dumps(record), encoding="utf-8")
+    return enrolment
+
+
+@pytest.mark.parametrize("missing", ["modelKey", "path", "sizeBytes", "deviceIdentifier"])
+def test_status_rejects_missing_identity_fields(enrolled_record, missing):
+    del enrolled_record.identity[missing]
+    assert enrolled_record.module.enrolment() == (None, "identity_changed")
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows runtime prerequisites")
+def test_status_cli_resolves_a_valid_enrolment(enrolled_record, tmp_path, monkeypatch, capsys):
+    module = enrolled_record.module
     script = tmp_path / "lmstudio_generation.py"
     shutil.copyfile(module.__file__, script)
     runtime = tmp_path / "lmstudio_runtime"
@@ -581,7 +592,7 @@ def test_status_cli_resolves_a_valid_enrolment(enrolment, tmp_path, monkeypatch,
 
     def metadata(command, **_kwargs):
         assert command[-1] == "--metadata"
-        payload = {"identity": enrolment.identity, "context": enrolment.context}
+        payload = {"identity": enrolled_record.identity, "context": enrolled_record.context}
         return subprocess.CompletedProcess(command, 0, json.dumps(payload))
 
     is_file, is_dir = Path.is_file, Path.is_dir

@@ -153,6 +153,13 @@ def _read_enrolment():
     return record
 
 
+def _deployment(binding, record, identity):
+    return Deployment(
+        instance_reference=identity.get("instanceReference"), **binding,
+        model_key=record["model_key"], model_path=record["model_path"], size_bytes=record["size_bytes"],
+    )
+
+
 def enrolment():
     """Return ``(deployment, state)`` for the local enrolment.
 
@@ -170,14 +177,9 @@ def enrolment():
         identity, context = loaded_identity(record["model_id"])
     except GenerationError:
         return None, "not_loaded"
-    if (identity.get("identifier") != record["model_id"] or identity.get("format") != "gguf"
-            or identity.get("deviceIdentifier") is not None or context != record["context_tokens"]
-            or any(identity.get(live) != record[key] for live, key in _IDENTITY_FIELDS)):
+    deployment = _deployment(binding, record, identity)
+    if not deployment.matches(identity) or not deployment.capacity_matches(context):
         return None, "identity_changed"
-    deployment = Deployment(
-        instance_reference=identity["instanceReference"], **binding,
-        model_key=record["model_key"], model_path=record["model_path"], size_bytes=record["size_bytes"],
-    )
     return (deployment, "ready") if deployment.valid() else (None, "stale")
 
 
