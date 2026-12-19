@@ -268,6 +268,29 @@ class SearchWindow(ChatFunctionalityMixin):
         self.results = results
 
 
+def test_lmstudio_resolves_the_current_enrolment_in_each_chat_worker(qapp, monkeypatch):
+    import generation_models
+
+    window = SearchWindow()
+    window.settings["generation_provider"] = "lmstudio"
+    window.get_relevant_context_hybrid = lambda _query: []
+    window.get_generation_router = ModelLoadingMixin().get_generation_router
+    routers = []
+
+    def resolve():
+        routers.append(SimpleNamespace(provider="lmstudio"))
+        return routers[-1]
+
+    monkeypatch.setattr(generation_models, "lmstudio_router", resolve)
+    monkeypatch.setattr(ChatWorker, "start", lambda _self: None)
+    for attempt in range(2):
+        window.chat_input.setPlainText("fixture")
+        window.send_message()
+        assert len(routers) == attempt  # no synchronous probe on the GUI thread
+        assert window.chat_worker._router_from_settings() is routers[attempt]
+        assert len(routers) == attempt + 1
+
+
 def test_search_only_uses_offline_documents_without_generation(qapp, monkeypatch):
     window = SearchWindow()
     calls = []

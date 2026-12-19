@@ -127,7 +127,11 @@ class ChatFunctionalityMixin:
         provider = self.settings.get("generation_provider", "groq")
         router = None
         get_router = getattr(self, "get_generation_router", None)
-        if callable(get_router):
+        if provider == "lmstudio":
+            # Resolve the live instance in ChatWorker for each turn. The metadata
+            # probe can block and a cached instance may already have been unloaded.
+            router = getattr(self, "generation_router_lmstudio", None)
+        elif callable(get_router):
             router = get_router(provider)
         self.chat_worker = ChatWorker(
             user_input,
