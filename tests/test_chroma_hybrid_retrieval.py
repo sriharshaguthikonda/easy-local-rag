@@ -33,7 +33,7 @@ def test_fusion_is_deterministic_and_preserves_both_id_components():
     vector_only = {"collection_id": "a", "chunk_id": "tail", "distance": 0.3}
     rows = fuse_candidates(
         [vector, vector, vector_only], [lexical, shared, shared],
-        vector_weight=1, lexical_weight=1,
+        vector_weight=1, lexical_weight=1, method="rrf",
     )
     assert [(item["collection_id"], item["chunk_id"]) for item in rows] == [
         ("a", "same"), ("b", "same"), ("a", "tail"),
@@ -43,11 +43,51 @@ def test_fusion_is_deterministic_and_preserves_both_id_components():
     assert [row["final_score"] for row in rows] == [1 / 61 + 1 / 62, 1 / 61, 1 / 62]
     assert "final_score" not in vector
     assert fuse_candidates(
-        [vector], [lexical], vector_weight=1, lexical_weight=0,
+        [vector], [lexical], vector_weight=1, lexical_weight=0, method="rrf",
     ) == [dict(vector, final_score=1 / 61)]
     assert fuse_candidates(
-        [lexical], [vector], vector_weight=1, lexical_weight=1,
+        [lexical], [vector], vector_weight=1, lexical_weight=1, method="rrf",
     )[0]["collection_id"] == "a"
+
+
+def test_relative_fusion_scales_each_leg_before_weighting():
+    near = {"collection_id": "a", "chunk_id": "near", "distance": 0.1, "bm25_score": 9.0}
+    mid = {"collection_id": "a", "chunk_id": "mid", "distance": 0.3}
+    far = {"collection_id": "a", "chunk_id": "far", "distance": 0.5}
+    hit = {"collection_id": "b", "chunk_id": "hit", "distance": None, "bm25_score": 6.0}
+    weak = {"collection_id": "b", "chunk_id": "weak", "distance": None, "bm25_score": 3.0}
+
+    rows = fuse_candidates([near, mid, far], [near, hit, weak], vector_weight=0.5, lexical_weight=0.2)
+
+    assert [row["chunk_id"] for row in rows] == ["near", "mid", "hit", "far", "weak"]
+    assert [round(row["final_score"], 6) for row in rows] == [0.7, 0.25, 0.1, 0.0, 0.0]
+    assert (rows[0]["distance"], rows[0]["bm25_score"]) == (0.1, 9.0)
+    assert "final_score" not in near
+    assert [(row["chunk_id"], row["final_score"]) for row in fuse_candidates(
+        [near, mid, far], [hit], vector_weight=0.5, lexical_weight=0,
+    )] == [("near", 0.5), ("mid", 0.25), ("far", 0.0)]
+
+
+def test_relative_fusion_scores_a_flat_or_single_leg_at_one_half():
+    only = {"collection_id": "a", "chunk_id": "only", "distance": 0.2}
+    assert fuse_candidates([only], [], vector_weight=0.5, lexical_weight=0)[0]["final_score"] == 0.25
+    flat = [{"collection_id": "a", "chunk_id": str(index), "distance": 0.2} for index in range(3)]
+    assert [row["final_score"] for row in fuse_candidates(
+        flat, [], vector_weight=0.4, lexical_weight=0,
+    )] == [0.2, 0.2, 0.2]
+    unscored = [{"collection_id": "a", "chunk_id": "x", "distance": float("nan")},
+                {"collection_id": "a", "chunk_id": "y", "distance": 0.2}]
+    assert [(row["chunk_id"], row["final_score"]) for row in fuse_candidates(
+        unscored, [], vector_weight=1, lexical_weight=0,
+    )] == [("y", 0.5), ("x", 0.0)]
+
+
+def test_fusion_method_is_checked_and_sets_the_boost_scale():
+    from hybrid_rank_fusion import boost_scale
+
+    with pytest.raises(ValueError):
+        fuse_candidates([], [], vector_weight=1, lexical_weight=1, method="other")
+    assert (boost_scale("rrf"), boost_scale("relative")) == (1 / 61, 1)
 
 
 @pytest.mark.parametrize("change", ["uuid", "model"])

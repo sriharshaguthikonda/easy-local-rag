@@ -32,6 +32,11 @@ commands and set `PYTHONPATH="$PWD/tests/egress_guard"`. Keep the digest
 and describe output with each run. Check the input digest against the
 original study manifest before rerunning a published comparison.
 
+The default is now `--fusion relative`. To reproduce the earlier baseline,
+append `--fusion rrf` to the `run` command. Check
+`manifest.parameters.fusion` before comparing reports. Keep the input hash,
+model digest and vector digest fixed when comparing the two methods.
+
 For SciFact, download the [public BEIR archive](https://public.ukp.informatik.tu-darmstadt.de/thakur/BEIR/datasets/scifact.zip)
 outside git. Verify SHA-256
 `536e14446a0ba56ed1398ab1055f39fe852686ecad24a6306c80c490fa8e0165`
@@ -83,7 +88,11 @@ local bundle to map ordinals back to content.
 Each active retrieval lane contributes up to 50 candidates. Each profile
 returns at most 10 items, with no extra-source selection or query boost.
 Lexical uses SQLite FTS5 BM25, vector uses maintained Chroma native search,
-and hybrid fuses the two ranks. The equal profile assigns weights 1/1.
+and hybrid combines both lists. Relative fusion scales negated distances
+and BM25 scores separately from 0 to 1, then sums the weighted scores.
+A single score or a flat list contributes half its weight. Reciprocal rank
+fusion sums `weight / (60 + rank)` using one-based ranks.
+The equal profile assigns weights 1/1.
 Vector-heavy uses 0.5/0.2,
 the same vector and lexical weights as the context wrapper. This profile
 isolates the rank-fusion weights from wrapper-level rewriting, keyword

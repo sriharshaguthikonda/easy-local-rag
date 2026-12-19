@@ -243,7 +243,10 @@ def _cache_diagnostic(store: Path) -> dict[str, object]:
         return {"persistent_fts_materialized": False, "persistent_fts_bytes": None}
 
 
-def evaluate(dataset: Dataset, *, model: str, model_digest: str, embed: Callable[[str], Sequence[float]]):
+def evaluate(
+    dataset: Dataset, *, model: str, model_digest: str, embed: Callable[[str], Sequence[float]],
+    fusion: str = "relative",
+):
     """Evaluate validated input from a standalone benchmark process."""
     if not isinstance(model, str) or not model.strip() or not isinstance(model_digest, str) or not model_digest.strip():
         raise EvaluationError("invalid_model_provenance")
@@ -267,7 +270,7 @@ def evaluate(dataset: Dataset, *, model: str, model_digest: str, embed: Callable
                     embed=lambda: queries[query.id], expected_id=selection.id,
                     expected_file_identity=selection.file_identity, top_k=_CUT_OFF,
                     additional=0, vector_weight=vector_weight, lexical_weight=lexical_weight,
-                    keyword_weight=0, phrase_weight=0,
+                    keyword_weight=0, phrase_weight=0, fusion=fusion,
                 )
 
             # Cold lexical timing includes first use and any derived index build.
@@ -329,7 +332,7 @@ def evaluate(dataset: Dataset, *, model: str, model_digest: str, embed: Callable
             "sqlite": sqlite3.sqlite_version,
             "model": model, "model_digest": model_digest, "vector_digest": vector_digest,
             "input_sha256": describe(dataset)["input_sha256"], "input_format": dataset.input_format,
-            "parameters": {"top_k": _CUT_OFF, "additional": 0, "window": 50, "boosts": False,
+            "parameters": {"top_k": _CUT_OFF, "additional": 0, "window": 50, "boosts": False, "fusion": fusion,
                            "profiles": {name: {"vector_weight": weights[0], "lexical_weight": weights[1]} for name, weights in _PROFILES.items()}},
             "query_schedule": "rotate-profiles-by-query-ordinal", "dimension": dimension,
         },
@@ -349,6 +352,7 @@ def _cli(argv=None):
             command.add_argument("--model-digest", required=True)
             command.add_argument("--input-sha256", required=True)
             command.add_argument("--output", type=Path, required=True)
+            command.add_argument("--fusion", choices=("relative", "rrf"), default="relative")
     args = parser.parse_args(argv)
     try:
         if args.query_limit is not None and args.query_limit < 1:
@@ -367,7 +371,8 @@ def _cli(argv=None):
         try:
             provider = _OllamaEmbedder(args.model, expected_digest=args.model_digest)
             try:
-                report = evaluate(dataset, model=args.model, model_digest=provider.digest, embed=provider)
+                report = evaluate(dataset, model=args.model, model_digest=provider.digest, embed=provider,
+                                  fusion=args.fusion)
             finally:
                 provider.close()
             verifier = _OllamaEmbedder(args.model, expected_digest=args.model_digest)

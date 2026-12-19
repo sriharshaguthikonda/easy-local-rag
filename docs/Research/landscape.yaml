@@ -52,3 +52,35 @@ watcher_reuse:
     - url: https://github.com/deepset-ai/haystack
       fit: A new document store abstraction would still need this project's existing collection and lock guards.
   decision: Reuse the existing monitor, source parsers, SHA-256 IDs, local embedding checks and watcher_chunks. Reconcile stable snapshots for downtime and missed events. Keep managed sync and prune separate.
+
+hybrid_fusion:
+  verified: 2026-12-19
+  recheck_after: 2027-03-19
+  discarded_urls: 0
+  scope: Fusing dense vector and BM25 candidate lists so a strong exact-term match can surface without demoting semantic results
+  candidates:
+    - name: LlamaIndex fusion retriever
+      url: https://github.com/run-llama/llama_index/blob/main/llama-index-core/llama_index/core/retrievers/fusion_retriever.py
+      verified: source and MIT licence through the GitHub API
+      fit: The relative score approach normalises each list and adds weighted contributions for nodes that appear in several lists.
+    - name: Qdrant score fusion
+      url: https://github.com/qdrant/qdrant/blob/master/lib/segment/src/common/score_fusion.rs
+      verified: source and Apache-2.0 licence through the GitHub API
+      fit: The implementation uses the min-max variant with a midpoint of 0.5 for flat lists. Qdrant also offers distribution normalisation as a separate method.
+    - name: ranx
+      url: https://github.com/AmenRa/ranx
+      verified: repository and MIT licence through the GitHub API
+      fit: Ships weighted sums, CombMNZ, mixed reciprocal rank and Bayesian fusion optimisation. One pure function does not justify a dependency, so its formulas are used with attribution.
+    - name: Milvus WeightedRanker and RRFRanker
+      url: https://milvus.io/docs/weighted-ranker.md
+      verified: documentation, HTTP 200. The source file was not located.
+      fit: A weighted average of scores normalised to the unit interval beside unweighted reciprocal rank with k=60. This is the weighted-score meaning the application's weights already describe.
+    - name: Weaviate hybrid fusion
+      url: https://docs.weaviate.io/weaviate/concepts/search/hybrid-search
+      verified: documentation, HTTP 200
+      fit: Relative score fusion and ranked fusion, each with optional weights.
+    - name: Bruch, Gai and Ingber, An Analysis of Fusion Functions for Hybrid Retrieval
+      url: https://arxiv.org/abs/2210.11934
+      verified: abstract page, HTTP 200
+      fit: Reports that a tuned convex combination outperformed reciprocal rank fusion, which was sensitive to its parameters.
+  decision: Use weighted min-max fusion by default and keep reciprocal rank fusion for earlier baselines. The choice still needs a comparison on independently judged queries.

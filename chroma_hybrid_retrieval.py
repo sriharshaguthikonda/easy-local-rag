@@ -23,7 +23,7 @@ import numpy as np
 
 import chroma_lexical_index as lexical
 from embedding_contract import EmbeddingContractError, validate_embedding_compatibility
-from hybrid_rank_fusion import fuse_candidates
+from hybrid_rank_fusion import METHODS as FUSION_METHODS, boost_scale, fuse_candidates
 
 
 PAGE_SIZE = 512
@@ -1190,7 +1190,7 @@ def search_keywords(rewritten, synonyms):
     return sorted(words)
 
 
-def _boost(ranked, words, phrase, keyword_weight, phrase_weight):
+def _boost(ranked, words, phrase, keyword_weight, phrase_weight, scale=1):
     if not ranked or (keyword_weight <= 0 and phrase_weight <= 0):
         return
     keyword_patterns = [re.compile(rf"\b{re.escape(word)}\b") for word in words]
@@ -1205,7 +1205,7 @@ def _boost(ranked, words, phrase, keyword_weight, phrase_weight):
     for row, (keyword_count, phrase_count) in zip(ranked, counts):
         magnitude = (keyword_weight * keyword_count / max_keywords
                      + phrase_weight * phrase_count / max_phrase)
-        row["final_score"] += magnitude / 61
+        row["final_score"] += magnitude * scale
     ranked.sort(key=lambda row: (-row["final_score"], row["collection_id"], row["chunk_id"]))
 
 
@@ -1267,6 +1267,7 @@ def capture(
     collection, query, *, embedding=None, vector_weight=0, lexical_weight=1, where=None,
     filter_text="", top_k=5, additional=0, diversity=0.5, keyword_weight=0,
     phrase_weight=0, words=(), phrase="", exact_window=False, persistent=None, catalog=None,
+    fusion="relative",
 ):
     """Capture and rank one collection snapshot under the caller's store lock.
 
@@ -1274,11 +1275,17 @@ def capture(
     That path is the reference for every caller that injects a collection.
     With ``persistent`` only candidate retrieval changes: the lexical leg
     reads the persistent index and ``catalog`` supplies file names for a filter.
+
+    ``fusion`` selects how the two legs are combined: ``relative`` scales each
+    leg's scores to the unit interval and ``rrf`` keeps the earlier
+    reciprocal-rank fusion for comparison.
     """
     if top_k <= 0 or top_k + additional > 1000 or additional < 0:
         raise RetrievalError("The requested Chroma candidate limit is outside 1–1,000.")
     if not 0 <= diversity <= 1:
         raise RetrievalError("Chroma search diversity must be between zero and one.")
+    if fusion not in FUSION_METHODS:
+        raise RetrievalError("The Chroma search fusion is unknown.")
     if any(not math.isfinite(weight) or weight < 0 for weight in (
         vector_weight, lexical_weight, keyword_weight, phrase_weight
     )):
@@ -1295,9 +1302,9 @@ def capture(
     ranked = fuse_candidates(
         (evidence[key] for key in _ordered_distances(vectors)),
         (evidence[key] for key in lexical),
-        vector_weight=vector_weight, lexical_weight=lexical_weight,
+        vector_weight=vector_weight, lexical_weight=lexical_weight, method=fusion,
     )
-    _boost(ranked, words, phrase.casefold(), keyword_weight, phrase_weight)
+    _boost(ranked, words, phrase.casefold(), keyword_weight, phrase_weight, boost_scale(fusion))
     selected = _select(ranked, top_k, additional, diversity, deadline)
     _check_time(deadline)
     return selected
