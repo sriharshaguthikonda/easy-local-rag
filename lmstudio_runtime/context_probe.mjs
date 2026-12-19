@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 import { nativeSession } from "./bridge.mjs";
 
 const execute = promisify(execFile);
-const model = "ornith-1.5-35b-a3b-magicquant";
+const pinnedModel = "ornith-1.5-35b-a3b-magicquant";
 const marker = "<|im_start|>assistant\n<think>\n";
 const baseline = [
     { role: "system", content: "Native template verification." },
@@ -19,6 +19,10 @@ const words = "cat dog fox sun sky red tan hat log pen bag cup map car bus jam f
 const keys = ["identifier", "modelKey", "path", "sizeBytes", "instanceReference", "deviceIdentifier", "format"];
 // lease.sh supplies the marker used for cancellation recovery.
 const [mode, slot, lms] = process.argv.slice(2);
+// --metadata names one loaded model so enrolment can bind the reviewed deployment's model.
+const requested = mode === "--metadata" ? process.env.EASY_RAG_LMSTUDIO_MODEL : undefined;
+if (requested !== undefined && !/^[\w.-]{1,128}$/.test(requested)) throw Error("model");
+const model = requested ?? pinnedModel;
 const target = Number(process.env.EASY_RAG_PROBE_TARGET);
 const seed = Number(process.env.EASY_RAG_PROBE_SEED ?? "0");
 const maxTokens = target === 1 ? 1 : 1024;

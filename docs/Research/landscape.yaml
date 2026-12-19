@@ -84,3 +84,47 @@ hybrid_fusion:
       verified: abstract page, HTTP 200
       fit: Reports that a tuned convex combination outperformed reciprocal rank fusion, which was sensitive to its parameters.
   decision: Use weighted min-max fusion by default and keep reciprocal rank fusion for earlier baselines. The choice still needs a comparison on independently judged queries.
+
+lmstudio_enrolment:
+  verified: 2026-12-19
+  recheck_after: 2027-03-19
+  discarded_urls: 4
+  scope: Binding a reviewed local LM Studio deployment to the application without storing a stale instance reference
+  candidates:
+    - name: Monitor enrolment in this repository
+      paths: [live_monitor.py, monitor_file_changes_update_chromaDB.py]
+      verified: source in this checkout
+      fit: Writes an exclusive-create record, revalidates the live target on every run and reports a blocked reason. Its record and verification conventions are reused.
+    - name: LM Studio TypeScript SDK 2.1.0 model identity
+      paths: [lmstudio_runtime/node_modules/@lmstudio/sdk/dist/index.d.ts]
+      verified: installed typings for the pinned SDK 2.1.0
+      fit: Supplies the identity fields a loaded model exposes. The existing probe's metadata mode already reads them, so it is reused as the resolver.
+    - name: Ollama API
+      url: https://github.com/ollama/ollama/blob/main/docs/api.md
+      verified: documentation, HTTP 200
+      fit: Pins a model by manifest digest when it is pulled or run. An instance that is already loaded in LM Studio has no equivalent, so it is not reusable here.
+    - name: Hugging Face Hub file download
+      url: https://huggingface.co/docs/huggingface_hub/package_reference/file_download
+      verified: documentation, HTTP 200
+      fit: Pins a repository revision for a download, not a local loaded instance.
+    - name: LM Studio REST endpoints
+      url: https://lmstudio.ai/docs/app/api/endpoints/rest
+      verified: documentation, HTTP 200, and the installed 0.4.31+1 loaded-model listing
+      fit: Lists models and their loaded state. The loaded listing carries no instance reference, so it cannot supply the identity the bridge pins.
+  decision: Fork and extend. Reuse the monitor's enrolment record and the probe's metadata identity, and let the LM Studio router bind the reviewed calibration to the live instance when the user selects LM Studio.
+
+lmstudio_runtime_rebinding:
+  verified: 2026-12-19
+  recheck_after: 2027-03-19
+  discarded_urls: 2
+  scope: Re-binding the reviewed LM Studio calibration after the installed app changed from 0.4.28+2 to 0.4.31+1
+  candidates:
+    - name: Bridge allow-lists from the pinned SDK typings
+      paths: [lmstudio_runtime/bridge.mjs, lmstudio_runtime/node_modules/@lmstudio/sdk/dist/index.d.ts]
+      verified: source, and the frames measured on the installed 0.4.31+1
+      fit: The measured success and statistics keys match the existing allow-lists, and the channel close follows success in the same millisecond. The bridge needs no change.
+    - name: lmstudio-js
+      url: https://github.com/lmstudio-ai/lmstudio-js
+      verified: repository and MIT licence through the GitHub API
+      fit: The fake peer covers the pinned completion protocol. Keep the tested SDK version for the calibration.
+  decision: Use existing. The bridge is unchanged. The probe's one-token control no longer passes because the model now opens with reasoning text, so enrolment verifies the runtime with the 256-token prediction instead.

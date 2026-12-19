@@ -1,8 +1,45 @@
 # Installed LM Studio runtime verification
 
-**Status** The owner approved empirical calibration for the experimental #22 candidate on 29 November 2026. The 60,000-token default and 120,000-token opt-in passed on the resident runtime. The 240,000-token retry retained all three markers and reached the output limit, so it failed the normal-completion requirement. Separate PyQt smoke execution and production enrollment remain gated. [Scope amendment](../docs/superpowers/plans/2026-11-29-issue-022-context-calibration.md)
+**Status** The 19 December calibration records passing 60,000-token and 120,000-token probes on LM Studio Desktop `0.4.31+1`. The three live Qt fixtures still need a recorded result. The one-token output-limit control did not complete, so enrolment uses the 256-token prediction. The first calibration on `0.4.28+2` follows as the historical record, including its failed 240,000-token retry. [Scope amendment](../docs/superpowers/plans/2026-11-29-issue-022-context-calibration.md)
+
+## Recalibration on LM Studio 0.4.31+1 (19 December 2026)
+
+The application had moved past the calibrated build, so the earlier binding no longer described the installed runtime. Each target below ran in a separate invocation of the product probe `context_probe.mjs` under the Foreman lease, against the live loopback service and with synthetic data only.
+
+- LM Studio Desktop `0.4.31+1`, TypeScript SDK `2.1.0`, ROCm llama.cpp `2.87.1`, Node.js `22.14.0`, Python `3.11.9`. The same `ornith-1.5-35b-a3b-magicquant` GGUF is loaded with `--ctx-size 262144 --parallel 2 --kv-unified --jinja` and reports 262,144 tokens. The model file is unchanged, so its embedded template digest carries over.
+- The render probe returned the same 258 bytes and the marker `<|im_start|>assistant\n<think>\n` (SHA-256 `71f05d690bb5d8bd610647ba89e0f968433e6548d7cc09c7429e263d053283f4`), now recorded as `generationMarker`.
+- Instance digest of the measured load: `778f87f9468750852d169455b9e7bd82cf6e088cee29cfef0cbc720807a7d4e6`. The instance reference changes on every load and is not stored. Enrolment records the model file identity and the receipt and analysis digests, and resolves the live instance on each use.
+- The bridge, lease and SDK lock are byte-identical to the reviewed packet. The probe changed only to accept the model identifier for its metadata read.
+
+| Installed artifact | SHA-256 |
+| --- | --- |
+| App bundle `resources/app/.webpack/main/index.js` | `152aac360bdbeef46ef4b26952eb049ef64aad9f120335c008dea53e232592b2` |
+| `llama-server.exe` | `aa8bdec2770f9de79ae81f1ae7f721c47b0745ff39e6cda5a97dc49e56dc8681` |
+| `llama-server-impl.dll` | `5ee9e5750374af58667e55ccb057680e7a6b3dcd31308f497d6fa3625ad11686` |
+
+| Fixture | Counted / reported prompt | Requested / observed output | Stop and marker retention | Prediction time |
+| --- | ---: | ---: | --- | ---: |
+| 256, enrolment control | 256 / 256 | 1,024 / 352 | EOS, start/middle/end in order | 12 s |
+| 60,000 | 60,000 / 60,000 | 1,024 / 250 | EOS, start/middle/end in order | 163 s |
+| 120,000 | 120,000 / 120,000 | 1,024 / 205 | EOS, start/middle/end in order | 586 s |
+| 1, output-limit control | 106 / unavailable | 1 / incomplete | The first generated token opens the reasoning block and the frame never closes. Rejected. | not timed |
+
+- Render digests match the first calibration at every passing target, so the template path is unchanged. Framing delta was zero again and the 0–2 allowance stands.
+- Prediction took longer than on `0.4.28+2` while other local jobs were running: 163 s against 101 s at 60,000 and 586 s against 292 s at 120,000. The 60,000 default keeps a wide margin under its five-minute deadline. The 120,000 opt-in used 586 of its 600 seconds in this measurement, so re-measure it on a quiet machine before relying on it.
+- The 240,000-token tier was not repeated. The application ceiling stays at the largest tier that stopped normally, 120,000.
+- The one-token control that passed on `0.4.28+2` fails here because this model opens with reasoning. Enrolment therefore requires the 256-token prediction to complete normally with all three markers in order.
+- The fake-wire suite passes 15 of 15 cases on the unmodified bridge.
+
+### Live three-fixture smoke
+
+Pending. The [calibration receipt](context-calibration.json) has an empty
+`liveSmoke.runs` list for this runtime. The marker checks above test context
+handling. They cannot establish that the Qt worker publishes the requested
+excerpts and abstains when the evidence is insufficient.
 
 ## Binding and local measurements
+
+*Historical record of the first calibration on `0.4.28+2`. The current binding is the section above.*
 
 - LM Studio Desktop `0.4.28+2`, TypeScript SDK `2.1.0`, Vulkan llama.cpp `2.73.0`. The installed runtime's provenance points to upstream `b12270` at `494d0f47bde61fd45018acab8334cdfd0d8b3ca0`.
 - The loaded `ornith-1.5-35b-a3b-magicquant` GGUF reported 262,144 tokens through the SDK. Loaded metadata and config agreed, and the installed command line carried `--ctx-size 262144 --parallel 4 --kv-unified --jinja`. A configuration receipt may echo the request. The application allowance comes from the measured local completions below.
