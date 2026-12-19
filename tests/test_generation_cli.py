@@ -18,6 +18,27 @@ from structural_answer_fixtures import completed_excerpt, displayed_excerpt
 ROOT = Path(__file__).resolve().parents[1]
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows batch launcher")
+@pytest.mark.parametrize("code", [0, 7])
+def test_chat_launcher_preserves_child_exit_code_from_other_directory(tmp_path, code):
+    directory = tmp_path / "launcher with spaces"
+    directory.mkdir()
+    script = directory / "groq_Ollama_RAG_Chat.bat"
+    launcher = (ROOT / script.name).read_text(encoding="utf-8")
+    script.write_text(launcher.replace(r"%~dp0easyrag\Scripts\python.exe", sys.executable), encoding="utf-8")
+    (directory / "groq_lama_chromadb_RAG_ETTS.py").write_text(
+        "from pathlib import Path\n"
+        "assert Path.cwd() == Path(__file__).parent\n"
+        f"raise SystemExit({code})\n",
+        encoding="utf-8",
+    )
+    result = subprocess.run(
+        ["cmd.exe", "/d", "/c", str(script)], cwd=tmp_path,
+        input=b"x\r\n", capture_output=True, timeout=15,
+    )
+    assert result.returncode == code
+
+
 def _install_dependency_stubs(monkeypatch):
     """Keep legacy module imports inert while exercising their public seams."""
 
