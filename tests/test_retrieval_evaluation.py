@@ -330,6 +330,48 @@ def test_embedding_digest_mismatch_rejects_before_embedding(monkeypatch):
     assert requests == [("GET", "/api/tags")]
 
 
+@pytest.mark.parametrize(("args", "expected"), [([], "relative"), (["--fusion", "rrf"], "rrf")])
+def test_cli_fusion_reaches_every_search_and_the_manifest(tmp_path, monkeypatch, args, expected):
+    import chroma_hybrid_retrieval as retrieval
+    import chroma_ingest
+    import retrieval_evaluation as evaluation
+
+    path = _write_bundle(tmp_path, _bundle())
+    digest = evaluation.describe(evaluation.load_dataset(path))["input_sha256"]
+    output = tmp_path / "report.json"
+    seen = []
+
+    class Embedder:
+        def __init__(self, _model, expected_digest):
+            self.digest = expected_digest
+
+        def __call__(self, _text):
+            return [1.0]
+
+        def close(self):
+            pass
+
+    def search(*_args, **options):
+        seen.append(options["fusion"])
+        return []
+
+    monkeypatch.setattr(chroma_ingest, "_OllamaEmbedder", Embedder)
+    monkeypatch.setattr(evaluation, "_build_native", lambda *_: None)
+    monkeypatch.setattr(retrieval, "open_existing_collection", lambda path, name: SimpleNamespace(
+        path=path, name=name, id="fixture", file_identity="fixture",
+    ))
+    monkeypatch.setattr(retrieval, "search_store", search)
+    assert evaluation._cli([
+        "run", str(path), "--model", "fixture", "--model-digest", "a" * 64,
+        "--input-sha256", digest, "--output", str(output), *args,
+    ]) == 0
+
+    report = json.loads(output.read_text(encoding="utf-8"))
+    assert len(seen) >= len(report["profiles"]) > 0
+    assert set(seen) == {expected}
+    assert report["manifest"]["parameters"]["fusion"] == expected
+
+
 def test_cli_embedding_failure_emits_no_sensitive_output(tmp_path, monkeypatch, capsys):
     import chroma_ingest
     import retrieval_evaluation as evaluation
