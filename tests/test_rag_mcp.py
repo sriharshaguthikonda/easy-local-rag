@@ -180,6 +180,28 @@ print(json.dumps(search_documents(collection, "rareterm", limit=2), separators=(
     asyncio.run(exercise())
 
 
+def test_search_timeout_returns_a_static_error_without_request_data(tmp_path, monkeypatch):
+    import offline_search
+    from chroma_hybrid_retrieval import ChromaAccessError
+    from rag_mcp import create_server
+
+    def expire(*_args, **_options):
+        raise ChromaAccessError("chroma_search_timeout")
+
+    monkeypatch.setattr(offline_search, "open_local_collection", lambda *_: object())
+    monkeypatch.setattr(offline_search, "search_evidence", expire)
+
+    async def exercise():
+        async with Client(create_server(tmp_path, "evidence"), mode="legacy", read_timeout_seconds=8) as client:
+            result = await client.call_tool("search_evidence", {"query": "do-not-echo"})
+            assert result.is_error
+            assert _error(result, "chroma_search_timeout") == "Evidence retrieval exceeded its time limit."
+            assert "do-not-echo" not in result.content[0].text
+            assert tmp_path.name not in result.content[0].text
+
+    asyncio.run(exercise())
+
+
 def test_cancelled_request_retains_busy_slot(tmp_path, monkeypatch):
     import threading
     import offline_search
