@@ -102,7 +102,8 @@ class ChatFunctionalityMixin:
                 if hasattr(self, "set_progress_stage"):
                     self.set_progress_stage("done")
             except ChromaAccessError as error:
-                self._clear_chroma_selection()
+                if error.code != "chroma_search_timeout":
+                    self._clear_chroma_selection()
                 self.on_error(str(error))
             except Exception:
                 self.on_error("Offline search failed. Retry with the selected collection.")
@@ -114,7 +115,7 @@ class ChatFunctionalityMixin:
             self.on_context_ready(context_results)
             self.set_progress_stage("llm")
         except ChromaAccessError as error:
-            if error.code != "empty_collection":
+            if error.code not in ("empty_collection", "chroma_search_timeout"):
                 self._clear_chroma_selection()
             self.on_error(str(error))
             return

@@ -100,6 +100,32 @@ class _ChatFailureWindow(QObject, ChatFunctionalityMixin):
         self._chroma_selection_epoch += 1
 
 
+@pytest.mark.parametrize("just_search", [True, False])
+@pytest.mark.parametrize("code", ["chroma_search_timeout", "changed"])
+def test_search_deadline_keeps_the_selection_but_store_change_clears_it(
+    qapp, monkeypatch, just_search, code,
+):
+    selection = object()
+    window = _ChatFailureWindow(selection, None)
+    window.settings = {"just_search": just_search}
+    window.chat_input = SimpleNamespace(toPlainText=lambda: "fixture", clear=lambda: None)
+    window.update_settings_from_ui = lambda: None
+    window.on_context_ready = lambda _rows: None
+    errors = []
+    window.on_error = errors.append
+
+    def fail(*_args, **_kwargs):
+        raise ChromaAccessError(code)
+
+    monkeypatch.setattr("offline_search.search_documents", fail)
+    window.get_relevant_context_hybrid = fail
+    window._do_send()
+
+    assert errors == [str(ChromaAccessError(code))]
+    assert window.collection is (selection if code == "chroma_search_timeout" else None)
+    assert window.chat_worker is None
+
+
 def _direct_worker():
     return GUI_direct_search.DirectSearchSubprocessWorker(
         query="question",
