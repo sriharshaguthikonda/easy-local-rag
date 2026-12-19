@@ -530,7 +530,7 @@ RUNTIME = {
 
 @pytest.fixture
 def enrolment(tmp_path, monkeypatch):
-    """A synthetic calibration and loaded model."""
+    """A reviewed calibration on disk, a loaded model and a passing control, all synthetic."""
     import lmstudio_generation as module
 
     receipt, analysis = tmp_path / "context-calibration.json", tmp_path / "analysis.md"
@@ -551,7 +551,12 @@ def enrolment(tmp_path, monkeypatch):
             raise state.fail
         return dict(state.identity), state.context
 
+    def control(_deployment):
+        state.controls.append(True)
+
     monkeypatch.setattr(module, "loaded_identity", loaded)
+    state.control_prediction = module._control_prediction
+    monkeypatch.setattr(module, "_control_prediction", control)
     state.module = module
     state.target = module.state_directory() / "enrolled.json"
     state.receipt = receipt
@@ -606,6 +611,123 @@ def test_status_cli_resolves_a_valid_enrolment(enrolled_record, tmp_path, monkey
         runpy.run_path(str(script), run_name="__main__")
     assert status.value.code == 0
     assert json.loads(capsys.readouterr().out) == {"state": "ready"}
+
+
+def test_enrol_binds_the_reviewed_calibration_to_the_live_instance(enrolment):
+    record = enrolment.module.enrol()
+
+    assert enrolment.controls == [True]
+    assert (record["model_id"], record["size_bytes"]) == (MODEL, 456)
+    deployment, state = enrolment.module.enrolment()
+    assert state == "ready"
+    assert deployment.instance_reference == "live-instance"
+    assert deployment.calibrated_context == 2048
+    assert deployment.no_truncation_evidence_sha256 == hashlib.sha256(enrolment.receipt.read_bytes()).hexdigest()
+    profile, = enrolment.module.LMStudioRouter(deployment).catalogue()
+    assert (profile.id, profile.context_tokens, profile.output_tokens) == (MODEL, 2048, 16)
+
+
+def test_enrolment_is_stale_when_the_reviewed_evidence_changes(enrolment):
+    import generation_models
+
+    enrolment.module.enrol()
+    enrolment.module._ANALYSIS.write_text("recalibrated analysis", encoding="utf-8")
+
+    assert enrolment.module.enrolment() == (None, "stale")
+    assert generation_models.lmstudio_router().catalogue() == []
+
+
+@pytest.mark.parametrize("change", [
+    {"sizeBytes": 457}, {"modelKey": "fixture/other"}, {"format": "pq"}, {"deviceIdentifier": "gpu"},
+])
+def test_enrolment_refuses_a_changed_model_file(enrolment, change):
+    enrolment.module.enrol()
+    enrolment.identity.update(change)
+
+    assert enrolment.module.enrolment() == (None, "identity_changed")
+
+
+def test_enrolment_refuses_a_reloaded_context_or_an_unloaded_model(enrolment):
+    enrolment.module.enrol()
+    enrolment.context = 8192
+    assert enrolment.module.enrolment() == (None, "identity_changed")
+
+    enrolment.context = 4096
+    enrolment.fail = GenerationError("model_unavailable")
+    assert enrolment.module.enrolment() == (None, "not_loaded")
+
+
+@pytest.mark.parametrize("problem", ["other_model", "control", "context"])
+def test_enrol_requires_the_reviewed_model_and_a_passing_control(enrolment, monkeypatch, problem):
+    if problem == "other_model":
+        enrolment.identity["identifier"] = "fixture-other"
+    elif problem == "control":
+
+        def failing_control(_deployment):
+            raise GenerationError("incomplete")
+
+        monkeypatch.setattr(enrolment.module, "_control_prediction", failing_control)
+    else:
+        enrolment.context = 8192
+
+    with pytest.raises(GenerationError):
+        enrolment.module.enrol()
+    assert not enrolment.target.exists()
+
+
+def test_an_existing_enrolment_is_replaced_only_on_request(enrolment):
+    first = enrolment.module.enrol()
+    enrolment.identity["instanceReference"] = "reloaded-instance"
+
+    with pytest.raises(GenerationError) as refused:
+        enrolment.module.enrol()
+    assert refused.value.code == "resource_busy"
+    assert json.loads(enrolment.target.read_text(encoding="utf-8")) == first
+
+    assert enrolment.module.enrol(replace=True) == first
+    deployment, state = enrolment.module.enrolment()
+    assert (state, deployment.instance_reference) == ("ready", "reloaded-instance")
+
+
+@pytest.mark.parametrize("problem", ["other_instance", "no_preparation", "other_context", "wrong_target", None])
+def test_control_receipt_must_match_inspected_instance(enrolment, monkeypatch, tmp_path, problem):
+    module = enrolment.module
+    identity = dict(enrolment.identity)
+    if problem == "other_instance":
+        identity["instanceReference"] = "different-instance"
+    prepared = {
+        "phase": "prepared", "target": 256,
+        "loadedContext": 8192 if problem == "other_context" else enrolment.context,
+        "instanceSha256": digest(json.dumps(identity, ensure_ascii=False, separators=(",", ":"))),
+    }
+    completed = {"phase": "complete", "target": 1 if problem == "wrong_target" else 256, "pass": True}
+    frames = [completed] if problem == "no_preparation" else [prepared, completed]
+
+    def run(command, env, **_kwargs):
+        assert "EASY_RAG_LMSTUDIO_MODEL" not in env
+        assert env["EASY_RAG_PROBE_TARGET"] == "256"
+        return subprocess.CompletedProcess(command, 0, "\n".join(map(json.dumps, frames)))
+
+    monkeypatch.setattr(module, "_control_prediction", enrolment.control_prediction)
+    env = {"EASY_RAG_LMSTUDIO_MODEL": "unexpected-override"}
+    monkeypatch.setattr(module, "_runtime_environment", lambda: (tmp_path, tmp_path, tmp_path, env))
+    monkeypatch.setattr(module, "_run_runtime", run)
+    if problem is None:
+        module.enrol()
+        assert enrolment.module.enrolment()[1] == "ready"
+    else:
+        with pytest.raises(GenerationError):
+            module.enrol()
+        assert not enrolment.target.exists()
+
+
+@pytest.mark.parametrize("missing", ["modelKey", "path", "sizeBytes", "deviceIdentifier"])
+def test_enrol_rejects_incomplete_model_identity(enrolment, missing):
+    del enrolment.identity[missing]
+    with pytest.raises(GenerationError) as failure:
+        enrolment.module.enrol()
+    assert failure.value.code == "model_unavailable"
+    assert not enrolment.controls and not enrolment.target.exists()
 
 
 @pytest.mark.parametrize("content", ["{", "[]", '{"schema": 2}', '{"schema": 1, "model_id": ""}'])

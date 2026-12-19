@@ -139,6 +139,44 @@ def loaded_identity(model_id):
     return identity, context
 
 
+def _control_prediction(deployment):
+    """Run the reviewed 256-token verification prediction under the shared lease.
+
+    It ends normally with the three markers in order, which proves the live
+    render, tokenizer parity, capacity echo and terminal receipt. The probe's
+    one-token control is not usable with a model that opens with reasoning.
+    """
+    git_bash, node, lms, env = _runtime_environment()
+    env.pop("EASY_RAG_LMSTUDIO_MODEL", None)
+    env["EASY_RAG_PROBE_TARGET"] = "256"
+    completed = _run_runtime(
+        [git_bash.as_posix(), "--noprofile", "--norc", (_RUNTIME_DIR / "lease.sh").as_posix(),
+         _FOREMAN_SLOTS.as_posix(), node.as_posix(), (_RUNTIME_DIR / "context_probe.mjs").as_posix(),
+         lms.as_posix()],
+        env, timeout=180,
+    )
+    if completed.returncode == 75:
+        raise _fail("resource_busy", "The Foreman model slot is occupied or unavailable.")
+    # Match JSON.stringify(identity) from context_probe.mjs. Deployment.identity()
+    # emits the seven fields in the probe's order, including the live reference.
+    identity = json.dumps(deployment.identity(), ensure_ascii=False, separators=(",", ":"))
+    frames = []
+    for line in completed.stdout.splitlines():
+        try:
+            result = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(result, dict) and result.get("phase") in ("prepared", "complete"):
+            frames.append(result)
+    if (completed.returncode != 0 or len(frames) != 2
+            or [frame["phase"] for frame in frames] != ["prepared", "complete"]
+            or any(frame.get("target") != 256 for frame in frames)
+            or frames[0].get("instanceSha256") != _sha256(identity)
+            or not deployment.capacity_matches(frames[0].get("loadedContext"))
+            or frames[1].get("pass") is not True):
+        raise _fail("incomplete", "The inspected LM Studio instance did not pass the control prediction.")
+
+
 def _read_enrolment():
     try:
         record = json.loads((state_directory() / _ENROLMENT_FILE).read_bytes())
@@ -183,16 +221,60 @@ def enrolment():
     return (deployment, "ready") if deployment.valid() else (None, "stale")
 
 
+def enrolled_deployment():
+    """Return the enrolled deployment, or None so the router reports an unavailable provider."""
+    try:
+        return enrolment()[0]
+    except Exception:
+        return None
+
+
+def enrol(*, replace=False):
+    """Bind the reviewed calibration to the loaded model after a passing control prediction."""
+    binding = reviewed_binding()
+    if binding is None:
+        raise _fail("provider_error", "No reviewed LM Studio calibration is available.")
+    identity, context = loaded_identity(binding["model_id"])
+    record = {"schema": _ENROLMENT_SCHEMA, **binding, **{
+        key: identity.get(live) for live, key in _IDENTITY_FIELDS}}
+    deployment = _deployment(binding, record, identity)
+    if not (deployment.valid() and deployment.matches(identity) and deployment.capacity_matches(context)):
+        raise _fail("model_unavailable", "The loaded LM Studio model does not match the reviewed calibration.")
+    _control_prediction(deployment)
+    target = state_directory() / _ENROLMENT_FILE
+    target.parent.mkdir(parents=True, exist_ok=True)
+    text = json.dumps(record, indent=1, sort_keys=True) + "\n"
+    try:
+        if replace:
+            temporary = target.with_suffix(".tmp")
+            temporary.write_text(text, encoding="utf-8")
+            os.replace(temporary, target)
+        else:
+            with target.open("x", encoding="utf-8") as file:
+                file.write(text)
+    except OSError:
+        raise _fail("resource_busy", "An LM Studio enrolment already exists. Remove it or re-enrol.") from None
+    return record
+
+
 def _main(argv=None):
     arguments = sys.argv[1:] if argv is None else argv
     try:
+        if arguments == ["--enrol"]:
+            record = enrol()
+            print(json.dumps({"state": "ready", "model_id": record["model_id"]}))
+            return 0
+        if arguments == ["--re-enrol"]:
+            record = enrol(replace=True)
+            print(json.dumps({"state": "ready", "model_id": record["model_id"]}))
+            return 0
         if arguments == ["--status"]:
             print(json.dumps({"state": enrolment()[1]}))
             return 0
     except GenerationError as error:
         print(json.dumps({"state": "failed", "code": error.code, "message": str(error)}))
         return 1
-    print("Usage: python lmstudio_generation.py --status", file=sys.stderr)
+    print("Usage: python lmstudio_generation.py --enrol | --re-enrol | --status", file=sys.stderr)
     return 2
 
 
